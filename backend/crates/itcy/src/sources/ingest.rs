@@ -256,7 +256,9 @@ impl PageFetcher for HttpThenPublicPlaywright {
         let html = self.http.fetch_html(url).await?;
         let text = extract_page_text(&html);
         let chars = text.chars().count();
-        if chars >= THIN_TRIGGER_CHARS {
+        if chars >= THIN_TRIGGER_CHARS
+            && !crate::sources::html::looks_like_cloudflare_challenge(&html)
+        {
             info!(url = %url, chars, "ingest: HTTP GET ok (no Playwright)");
             return Ok(html);
         }
@@ -273,8 +275,11 @@ impl PageFetcher for HttpThenPublicPlaywright {
                 None
             }
         } {
-            info!(url = %url, "ingest: public Playwright enrichment ok");
-            return Ok(enriched);
+            if prefer_playwright_html(&html, &enriched) {
+                info!(url = %url, "ingest: selected public Playwright response for validation");
+                return Ok(enriched);
+            }
+            warn!(url = %url, "ingest: public Playwright response not preferable; keeping HTTP HTML");
         }
         Ok(html)
     }
@@ -367,12 +372,11 @@ pub fn public_fetch_subprocess_env() -> Vec<(String, String)> {
 
 async fn public_playwright_or_http_err(url: &str, http_err: &str) -> Result<String, IngestError> {
     match try_public_playwright_fetch(url).await {
-        Ok(Some(html)) => {
-            info!(url = %url, "ingest: public Playwright ok after HTTP bot wall");
-            Ok(html)
-        }
+        Ok(Some(html)) => Ok(html),
         Ok(None) => Err(IngestError::Fetch(http_err.to_string())),
-        Err(e) => Err(e),
+        Err(e) => Err(IngestError::Fetch(format!(
+            "{http_err}; public Playwright also failed: {e}"
+        ))),
     }
 }
 
@@ -380,12 +384,20 @@ fn reject_cloudflare_challenge(url: &str, html: &str) -> Result<(), IngestError>
     if crate::sources::html::looks_like_cloudflare_challenge(html) {
         warn!(url = %url, "ingest: Cloudflare challenge page after fetch");
         return Err(IngestError::Fetch(
-            "Cloudflare bot check page (ingest blocked). \
-Set ITCY_PUBLIC_FETCH_HEADED=1 and pass the checkbox once, or use another URL."
+            "Cloudflare bot check page (ingest blocked); use an accessible source or obtain the article from the publisher."
                 .into(),
         ));
     }
     Ok(())
+}
+
+fn prefer_playwright_html(http: &str, playwright: &str) -> bool {
+    let http_challenge = crate::sources::html::looks_like_cloudflare_challenge(http);
+    let pw_challenge = crate::sources::html::looks_like_cloudflare_challenge(playwright);
+    if http_challenge != pw_challenge {
+        return http_challenge;
+    }
+    extract_page_text(playwright).chars().count() > extract_page_text(http).chars().count()
 }
 
 fn is_loopback_url(url: &str) -> bool {
@@ -419,15 +431,15 @@ pub async fn fetch_public_page_html(url: &str) -> Result<(String, IngestFetchPat
             match try_public_playwright_fetch(url).await {
                 Ok(Some(pw)) => {
                     let pw_chars = extract_page_text(&pw).chars().count();
-                    if pw_chars > chars {
-                        info!(url = %url, http_chars = chars, pw_chars, "ingest: public Playwright enrichment ok");
+                    if prefer_playwright_html(&body, &pw) {
+                        info!(url = %url, http_chars = chars, pw_chars, "ingest: selected public Playwright response for validation");
                         (pw, IngestFetchPath::PublicPlaywright)
                     } else {
                         warn!(
                             url = %url,
                             http_chars = chars,
                             pw_chars,
-                            "ingest: public Playwright not richer than HTTP; keeping HTTP HTML"
+                            "ingest: public Playwright response not preferable; keeping HTTP HTML"
                         );
                         (body, IngestFetchPath::Http)
                     }
@@ -481,6 +493,7 @@ pub async fn ingest_html(
     html: &str,
     fetch_path: IngestFetchPath,
 ) -> Result<IngestReport, IngestError> {
+    reject_cloudflare_challenge(url, html)?;
     let text = extract_page_text(html);
     let chars = text.chars().count();
     if chars < MIN_STORE_CHARS {
@@ -722,6 +735,40 @@ mod tests {
         let cf = r#"<html><head><title>Just a moment...</title></head>
 <body><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></body></html>"#;
         let err = reject_cloudflare_challenge("https://example.com/x", cf).expect_err("cf");
+        assert!(err.to_string().contains("Cloudflare"));
+    }
+
+    #[test]
+    fn challenge_never_wins_over_clean_content_by_length() {
+        let short_article = "<article>A brief but legitimate article.</article>";
+        let long_challenge = format!(
+            "<html><title>Just a moment...</title><body>{}</body></html>",
+            "security verification ".repeat(80)
+        );
+        assert!(!prefer_playwright_html(short_article, &long_challenge));
+        assert!(prefer_playwright_html(&long_challenge, short_article));
+        assert!(prefer_playwright_html(
+            short_article,
+            &"legitimate article ".repeat(40)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ingest_html_rejects_long_challenge_before_embedding() {
+        let dir = TempDir::new().expect("temp");
+        let html = format!(
+            "<title>Just a moment...</title><body>{}</body>",
+            "security verification ".repeat(80)
+        );
+        let err = ingest_html(
+            "https://example.com/x",
+            &dir.path().join("s.db"),
+            &MockEmbedClient,
+            &html,
+            IngestFetchPath::PublicPlaywright,
+        )
+        .await
+        .expect_err("challenge must not be ingested");
         assert!(err.to_string().contains("Cloudflare"));
     }
 

@@ -74,6 +74,35 @@ pub async fn ship_x_post(
     );
     let audit = PublishAuditStore::open(state_db_path.as_ref())
         .map_err(|e| PublishError::Other(e.to_string()))?;
+    if mode == PublishMode::Production
+        && trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_none()
+    {
+        if let Some(id) = request.tweet_id.as_deref() {
+            let post_id =
+                crate::bat::pack::tweet_id_to_xpost_id(id).unwrap_or_else(|| id.to_string());
+            let tweet_id =
+                crate::bat::pack::xpost_id_to_tweet_id(id).unwrap_or_else(|| id.to_string());
+            if let Some(previous) = audit
+                .unresolved_x_partial(&post_id, &tweet_id)
+                .map_err(|e| PublishError::Other(e.to_string()))?
+            {
+                return Err(PublishError::Other(format!(
+                    "refusing to repost an unresolved partial X thread; verify and recover the existing thread first: {previous}"
+                )));
+            }
+            if let Some(previous) = audit
+                .latest_x_success(&post_id, &tweet_id)
+                .map_err(|e| PublishError::Other(e.to_string()))?
+            {
+                return Ok(PublishResult {
+                    mode,
+                    linkedin_urn: previous.linkedin_urn,
+                    linkedin_url: previous.linkedin_url,
+                    detail: previous.detail,
+                });
+            }
+        }
+    }
     let linkedin_req = PublishRequest {
         draft_id: request.tweet_id.clone(),
         pubs_pr_number: request.pubs_pr_number,
@@ -100,7 +129,7 @@ async fn ship_x_inner(
     mode: PublishMode,
     request: &XPublishRequest,
 ) -> Result<PublishResult, PublishError> {
-    let (_, reply) = ship_texts(&request.body)?;
+    let (_, reply) = ship_request_texts(request)?;
     let parent = trim_opt_id(request.in_reply_to_tweet_id.as_deref());
     reject_quote_with_in_reply(request.quote_tweet_id.as_deref(), parent)?;
     reject_overflow_with_in_reply(parent, reply.is_some())?;
@@ -120,8 +149,8 @@ fn playground_x_post(request: &XPublishRequest) -> Result<PublishResult, Publish
         .map_or_else(|| "unknown".into(), |s| s.replace(['/', ' '], "-"));
     let status_id = format!("playground-{slug}");
     let url = x_status_public_url(&status_id);
-    let texts = tweet_texts_for_api(&request.body)?;
-    let reply = texts.get(1).map(|_| format!("{url}-2"));
+    let (_, overflow) = ship_request_texts(request)?;
+    let reply = overflow.map(|_| format!("{url}-2"));
     let mut detail = x_ship_detail(
         Some(&url),
         request.quote_tweet_id.as_deref(),
@@ -150,7 +179,7 @@ async fn production_x_post(request: &XPublishRequest) -> Result<PublishResult, P
 async fn brave_x_post(request: &XPublishRequest) -> Result<PublishResult, PublishError> {
     let in_reply_to = trim_opt_id(request.in_reply_to_tweet_id.as_deref());
     reject_quote_with_in_reply(request.quote_tweet_id.as_deref(), in_reply_to)?;
-    let (text, reply) = ship_texts(&request.body)?;
+    let (text, reply) = ship_request_texts(request)?;
     reject_overflow_with_in_reply(in_reply_to, reply.is_some())?;
     let script = resolve_post_twitter_cmd().ok_or_else(|| {
         PublishError::Other("scripts/post-twitter.sh not found (Brave X ship)".into())
@@ -272,7 +301,7 @@ fn brave_result_from_stdout(
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if ship_texts(&request.body)?.1.is_some() {
+    if ship_request_texts(request)?.1.is_some() {
         let reply_id = parsed
             .get("reply_status_id")
             .and_then(serde_json::Value::as_str);
@@ -359,6 +388,45 @@ fn ship_texts(body: &str) -> Result<(String, Option<String>), PublishError> {
     Ok((first, reply))
 }
 
+fn ship_request_texts(request: &XPublishRequest) -> Result<(String, Option<String>), PublishError> {
+    let (text, overflow) = ship_texts(&request.body)?;
+    if trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_none() {
+        return Ok((text, overflow));
+    }
+    reject_overflow_with_in_reply(Some("reply"), overflow.is_some())?;
+    let disclosure = request.body.lines().last().unwrap_or("").trim();
+    let rest = disclosure
+        .strip_prefix(crate::llm::disclosure::DISCLOSURE_PREFIX)
+        .ok_or_else(|| {
+            PublishError::Other("X reply is missing its AI model and token disclosure".into())
+        })?;
+    let (model, counts) = rest
+        .rsplit_once(" - tokens in:")
+        .ok_or_else(|| PublishError::Other("X reply has an invalid AI disclosure".into()))?;
+    let (input, output) = counts
+        .split_once(" out:")
+        .ok_or_else(|| PublishError::Other("X reply has an invalid AI disclosure".into()))?;
+    if model.trim().is_empty()
+        || input.is_empty()
+        || output.is_empty()
+        || !input.bytes().all(|c| c.is_ascii_digit())
+        || !output.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err(PublishError::Other(
+            "X reply has an invalid AI disclosure".into(),
+        ));
+    }
+    let full = format!("{text}\n\n{disclosure}");
+    if !crate::sources::tweet_thread::fits_x_limit(&full) {
+        return Err(PublishError::Other(format!(
+            "refusing to ship: reply including AI disclosure is {} weighted chars (X limit {}); shorten the reply",
+            crate::sources::tweet_thread::x_weighted_len(&full),
+            crate::sources::tweet_thread::X_CHAR_LIMIT
+        )));
+    }
+    Ok((full, None))
+}
+
 fn resolve_post_twitter_cmd() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("ITCY_TWITTER_POST_CMD") {
         let p = PathBuf::from(raw.trim());
@@ -391,7 +459,7 @@ async fn api_x_post(request: &XPublishRequest) -> Result<PublishResult, PublishE
     }
     let in_reply_to = trim_opt_id(request.in_reply_to_tweet_id.as_deref());
     reject_quote_with_in_reply(request.quote_tweet_id.as_deref(), in_reply_to)?;
-    let (text, reply) = ship_texts(&request.body)?;
+    let (text, reply) = ship_request_texts(request)?;
     reject_overflow_with_in_reply(in_reply_to, reply.is_some())?;
     let mut payload = serde_json::json!({ "text": text });
     if let Some(qid) = trim_opt_id(request.quote_tweet_id.as_deref()) {
@@ -545,6 +613,16 @@ fn is_tweet_footer_break(t: &str) -> bool {
 /// Rejects invalid approved prose or content without a complete two-tweet layout.
 pub fn tweet_texts_for_api(body: &str) -> Result<Vec<String>, PublishError> {
     let text = tweet_text_without_chrome(body);
+    if crate::sources::tweet_footer::normalize_malformed_hashtags(&text) != text {
+        return Err(PublishError::Other(
+            "tweet contains a malformed #@ hashtag; /rework before approval or publishing".into(),
+        ));
+    }
+    if !crate::sources::tweet::tweet_has_commentary_beats(&text) {
+        return Err(PublishError::Other(
+            "tweet has no commentary beyond hashtags, mentions, or links; /rework before approval or publishing".into(),
+        ));
+    }
     if crate::llm::prose::normalize_publication_prose(&text) != text {
         return Err(PublishError::Other(
             "tweet has invalid punctuation or paragraph boundaries around closing emoji; /rework before approval or publishing".into()
@@ -703,8 +781,37 @@ fn pct(s: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn malformed_hashtag_in_stored_tweet_blocks_preview_and_publish() {
+        let body = "Tweet ID: TWEET-1\n\nRune is fast. 🦉\n\n#Rust #@opencode\n\nLink: 0";
+        let error = tweet_texts_for_api(body).unwrap_err().to_string();
+        assert!(error.contains("malformed #@ hashtag"), "{error}");
+        assert!(tweet_preview_for_operator(body).is_err());
+    }
+
+    #[test]
+    fn repaired_rune_draft_preserves_complete_text_and_cite() {
+        let text = "OpenCode Rune chooses a native framework 🦉 over Electron for snappy runs, so this Rust rewrite really feels like a breath of fresh air. 🦀\n\nBuilders who need raw speed can now try the early Rune build before it hits wide release. 🚀\n\n#Rust #Desktop #opencode\n\nhttps://x.com/opencode/status/2126433856370638952";
+        let body = format!("Tweet ID: TWEET-20261202-000279\n\n{text}\n\nLink: 1");
+        let parts = tweet_texts_for_api(&body).expect("repaired tweet must be publishable");
+        assert_eq!(
+            parts,
+            [
+                "OpenCode Rune chooses a native framework 🦉 over Electron for snappy runs, so this Rust rewrite really feels like a breath of fresh air. 🦀",
+                "Builders who need raw speed can now try the early Rune build before it hits wide release. 🚀\n\n#Rust #Desktop #opencode\n\nhttps://x.com/opencode/status/2126433856370638952"
+            ]
+        );
+        assert_eq!(
+            parts.join("\n\n").split_whitespace().collect::<Vec<_>>(),
+            text.split_whitespace().collect::<Vec<_>>()
+        );
+        assert!(parts
+            .iter()
+            .all(|part| crate::sources::tweet_thread::fits_x_limit(part)));
+    }
+
     #[tokio::test]
-    async fn partial_thread_audit_does_not_block_production_retry() {
+    async fn partial_thread_audit_blocks_production_retry() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("publish.db");
         let request = XPublishRequest {
@@ -726,8 +833,6 @@ mod tests {
                 &PublishError::Other("partial X thread: root=123; reply failed".into()),
             ))
             .unwrap();
-        // Invalid text reaches normal validation without making a real post.
-        let expected = ship_texts(&request.body).unwrap_err().to_string();
         let error = ship_x_post(
             &db_path,
             "production",
@@ -736,7 +841,49 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.to_string(), expected);
+        assert!(error
+            .to_string()
+            .contains("refusing to repost an unresolved partial X thread"));
+        assert!(error.to_string().contains("root=123"));
+    }
+
+    #[tokio::test]
+    async fn successful_x_ship_is_reused_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("publish.db");
+        let audit = PublishAuditStore::open(&db_path).unwrap();
+        let previous = PublishResult {
+            mode: PublishMode::Production,
+            linkedin_urn: Some("123".into()),
+            linkedin_url: Some("https://x.com/Interchouette/status/123".into()),
+            detail: "existing thread".into(),
+        };
+        audit
+            .insert(&PublishAuditWrite::from_ok(
+                &PublishRequest {
+                    draft_id: Some("XPOST-20261202-000279".into()),
+                    pubs_pr_number: Some(262),
+                    body: "approved".into(),
+                },
+                &previous,
+            ))
+            .unwrap();
+        let result = ship_x_post(
+            &db_path,
+            "production",
+            XPublishRequest {
+                tweet_id: Some("TWEET-20261202-000279".into()),
+                pubs_pr_number: Some(262),
+                body: "x".repeat(600),
+                quote_tweet_id: None,
+                in_reply_to_tweet_id: None,
+            },
+            Some(PublishMode::Production),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.linkedin_urn, previous.linkedin_urn);
+        assert_eq!(result.detail, previous.detail);
     }
 
     fn ship_text_has_x_status(body: &str) -> bool {
@@ -773,7 +920,7 @@ mod tests {
         let threaded = playground_x_post(&XPublishRequest {
             tweet_id: None,
             pubs_pr_number: None,
-            body: "owl reply".into(),
+            body: "owl reply\n\nWritten by AI - ITCy - model ollama/llama3.1:8b - tokens in:284 out:37".into(),
             quote_tweet_id: None,
             in_reply_to_tweet_id: Some("2092338421779796069".into()),
         })
@@ -781,6 +928,34 @@ mod tests {
         assert!(threaded
             .detail
             .contains("reply to https://x.com/i/status/2092338421779796069"));
+    }
+
+    #[test]
+    fn x_reply_ship_payload_keeps_disclosure_and_counts_its_weight() {
+        let footer = "Written by AI - ITCy - model ollama/llama3.1:8b - tokens in:284 out:37";
+        let mut request = XPublishRequest {
+            tweet_id: Some("XREPLY-1".into()),
+            pubs_pr_number: None,
+            body: format!("Thanks for the introduction. 🦉\n\n{footer}"),
+            quote_tweet_id: None,
+            in_reply_to_tweet_id: Some("123".into()),
+        };
+        let (text, overflow) = ship_request_texts(&request).unwrap();
+        assert_eq!(text, request.body);
+        assert!(overflow.is_none());
+        request.body = "Thanks for the introduction. 🦉".into();
+        assert!(ship_request_texts(&request)
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
+        request.body = format!("{}.\n\n{footer}", "a".repeat(220));
+        assert!(ship_request_texts(&request)
+            .unwrap_err()
+            .to_string()
+            .contains("including AI disclosure"));
+        request.in_reply_to_tweet_id = None;
+        request.body = format!("Normal root post.\n\n{footer}");
+        assert_eq!(ship_request_texts(&request).unwrap().0, "Normal root post.");
     }
 
     #[test]

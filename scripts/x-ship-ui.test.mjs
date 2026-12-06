@@ -9,9 +9,11 @@ import {
   composerBox,
   composerText,
   profilePostButton,
+  replyButton,
   scanProfileTimeline,
   submitPostButton,
 } from "./x-ship-ui.mjs";
+import { pickLatestOwnPost } from "./x-ship-resolve.mjs";
 
 test("composerText reads textarea values, not their empty innerText", async () => {
   const text = "Rust.\n\n`code` \u{1f989}";
@@ -35,6 +37,23 @@ test("legacy and redesigned X controls", {
   try {
     const page = await browser.newPage();
     await page.route("**/*", (route) => route.abort());
+    await t.test("reply control is scoped to the intended parent across X layouts", async () => {
+      await page.setContent(`
+        <article><a href="/other/status/999">other</a>
+          <button aria-label="0 Replies. Reply">Other reply</button></article>
+        <article><a href="/Interchouette/status/123">parent</a>
+          <button aria-label="0 Replies. Reply">Parent reply</button></article>
+      `);
+      assert.equal(await replyButton(page, "123").innerText(), "Parent reply");
+      assert.equal(await replyButton(page, "456").count(), 0);
+      await page.setContent(`
+        <article><a href="/Interchouette/status/123">parent</a>
+          <button data-testid="reply">Legacy reply</button></article>
+      `);
+      assert.equal(await replyButton(page, "123").innerText(), "Legacy reply");
+      await page.setContent('<a href="/compose/post?in_reply_to=123">Reply link</a>');
+      assert.equal(await replyButton(page, "123").innerText(), "Reply link");
+    });
     await t.test("redesigned sidebar excludes reply and quote links", async () => {
       await page.setContent(`
         <a href="/compose/post?in_reply_to=123">Reply</a>
@@ -181,6 +200,20 @@ test("legacy and redesigned X controls", {
       const scan = await scanProfileTimeline(page);
       assert.deepEqual(scan.articles[0].statusHrefs, ["/Interchouette/status/123"]);
       assert.equal(scan.articles[0].text, "Complete reply.\n\n#Rust\n\nhttps://example.com/full-article");
+    });
+    await t.test("Carbon captured card resolves despite X canonicalizing handle case", async () => {
+      await page.setContent(`
+        <article>
+          <a href="/Interchouette/status/2126310551483490365">40s</a>
+          <div dir="auto" lang="en"><span>Wow, </span><span><a href="/Google">@Google</a></span><span> really mogged with Carbon, no, not the Gemini model, I mean the C++ successor language. 🦉
+
+Builders have been waiting for a standard that doesn't need as many patches to feel like modern code. ⚙️</span></div>
+          <a href="/Interchouette/status/2126310551483490365/analytics">2 Views</a>
+        </article>
+      `);
+      const scan = await scanProfileTimeline(page);
+      const approved = "Wow, @google really mogged with Carbon, no, not the Gemini model, I mean the C++ successor language. 🦉\n\nBuilders have been waiting for a standard that doesn't need as many patches to feel like modern code. ⚙️";
+      assert.equal(pickLatestOwnPost(scan, [], "2126306844582809803", approved)?.id, "2126310551483490365");
     });
   } finally {
     await browser.close();

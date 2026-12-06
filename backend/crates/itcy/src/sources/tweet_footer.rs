@@ -214,11 +214,35 @@ fn link_index(options: &[String], url: &str) -> Option<usize> {
         .map(|i| i + 1)
 }
 
+/// Convert malformed hashtag mentions into hashtags without touching URL fragments.
+#[must_use]
+pub fn normalize_malformed_hashtags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut token_start = true;
+    while let Some(c) = chars.next() {
+        if c == '#' && token_start && chars.peek() == Some(&'@') {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            if lookahead
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+            {
+                chars.next();
+            }
+        }
+        out.push(c);
+        token_start = c.is_whitespace() || matches!(c, '(' | '[' | '{');
+    }
+    out
+}
+
 /// Tweet ID, body, `Link: N` / `0`, then options `1`/`2`/`3`.
 #[must_use]
 pub fn compose_tweet_message(body: &str, tweet_id: &str, cites: &[String]) -> String {
     let body = crate::sources::draft_url::strip_sources_section(body);
     let body = crate::llm::prose::normalize_publication_prose(&body);
+    let body = normalize_malformed_hashtags(&body);
     let in_tweet = crate::sources::draft_url::extract_in_post_url(&body);
     let mut out = format!("Tweet ID: {tweet_id}\n\n");
     out.push_str(body.trim());
@@ -369,7 +393,7 @@ pub fn strip_bare_x_status_lines(body: &str) -> String {
     let (head, tail) = body.split_at(split_at);
     let mut lines: Vec<&str> = Vec::new();
     for line in head.lines() {
-        if is_x_status_url(line.trim()) {
+        if line.split_whitespace().count() == 1 && is_x_status_url(line.trim()) {
             continue;
         }
         lines.push(line);
@@ -1203,5 +1227,14 @@ What should you do next? Read more.";
         let out = strip_brand_org_at_handles("Evaluator from @Interchouette-ITC helps.");
         assert!(!out.contains("@Interchouette-ITC"));
         assert!(out.contains("Interchouette"));
+    }
+
+    #[test]
+    fn malformed_hashtags_are_fixed_without_changing_urls_or_mentions() {
+        let text = "Hello @opencode\n\n#Rust #@opencode (#@other)\nhttps://example.com/#@anchor";
+        let expected = "Hello @opencode\n\n#Rust #opencode (#other)\nhttps://example.com/#@anchor";
+        assert_eq!(normalize_malformed_hashtags(text), expected);
+        let composed = compose_tweet_message(text, "TWEET-1", &[]);
+        assert!(composed.contains(expected), "{composed}");
     }
 }

@@ -186,6 +186,33 @@ pub fn slack_paste_safe_linkedin_message(composed: &str) -> String {
     slack_highlight_active_link(&shown)
 }
 
+/// Slack-only tweet display: fence the public text, leaving operator chrome outside.
+#[must_use]
+pub fn slack_paste_safe_tweet_message(composed: &str) -> String {
+    let Some((header, rest)) = composed.split_once("\n\n") else {
+        return slack_highlight_active_link(composed);
+    };
+    if !header.starts_with("Tweet ID:") {
+        return slack_highlight_active_link(composed);
+    }
+    let (prose, footer) = rest
+        .find("\nLink: ")
+        .or_else(|| rest.find("\n0 = no link"))
+        .map_or((rest, ""), |i| (&rest[..i], &rest[i..]));
+    let prose = prose.trim();
+    if prose.is_empty() || prose.starts_with("```") {
+        return slack_highlight_active_link(composed);
+    }
+    let chrome = slack_highlight_active_link(&format!("{header}{footer}"));
+    let (header, footer) = chrome.split_once('\n').unwrap_or((&chrome, ""));
+    let fenced = fence_slack_plaintext(prose);
+    if footer.is_empty() {
+        format!("{header}\n\n{fenced}")
+    } else {
+        format!("{header}\n\n{fenced}\n{footer}")
+    }
+}
+
 /// Slack display only: operator chrome with shortcode emojis (`:dart:`, `:one:`, …).
 ///
 /// Stored bodies stay plain. Ship / `body.md` / `LinkedIn` paste blocks are unchanged.
@@ -3018,5 +3045,24 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
         assert!(shown.contains(":bird: Tweet ID: TWEET-1"), "{shown}");
         assert!(shown.contains("Hello :owl:"), "{shown}");
         assert!(!tweet.contains(":bird:"), "stored/plain tweet unchanged");
+    }
+
+    #[test]
+    fn slack_tweet_fences_only_public_text() {
+        let body = "Hello there. 🦉\n\n#Rust #opencode\n\nhttps://example.com/a";
+        let stored = crate::sources::tweet_footer::compose_tweet_message(
+            body,
+            "TWEET-1",
+            &["https://example.com/a".into()],
+        );
+        let shown = slack_paste_safe_tweet_message(&stored);
+        assert!(shown.contains(&format!("```\n{body}\n```")), "{shown}");
+        assert!(shown.contains(":bird: Tweet ID: TWEET-1"), "{shown}");
+        assert!(shown.contains("Link: :one:"), "{shown}");
+        assert!(
+            shown.contains(":one: :dart: https://example.com/a"),
+            "{shown}"
+        );
+        assert!(!stored.contains("```"));
     }
 }

@@ -42,7 +42,7 @@ pub fn cap_publisher_urls_by_domain(
             break;
         }
         let scrubbed = scrub_https_url(u);
-        if scrubbed.is_empty() {
+        if scrubbed.is_empty() || crate::sources::url_hygiene::is_social_share_url(&scrubbed) {
             continue;
         }
         if out
@@ -58,7 +58,7 @@ pub fn cap_publisher_urls_by_domain(
             break;
         }
         let scrubbed = scrub_https_url(&u);
-        if scrubbed.is_empty() {
+        if scrubbed.is_empty() || crate::sources::url_hygiene::is_social_share_url(&scrubbed) {
             continue;
         }
         if out.iter().any(|x| x == &scrubbed) {

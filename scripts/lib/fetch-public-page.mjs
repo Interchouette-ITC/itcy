@@ -43,11 +43,24 @@ async function settlePastChallenge(page) {
 }
 
 async function fetchOnePage(page) {
+  let mainResponse = null;
+  page.on('response', (response) => {
+    const request = response.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      mainResponse = response;
+    }
+  });
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page
     .waitForLoadState('networkidle', { timeout: 20000 })
     .catch(() => undefined);
   await settlePastChallenge(page);
+  if (!mainResponse) {
+    throw new Error('Public browser navigation returned no main document response');
+  }
+  if (!mainResponse.ok()) {
+    throw new Error(`Public browser navigation failed: HTTP ${mainResponse.status()}`);
+  }
   return page.content();
 }
 

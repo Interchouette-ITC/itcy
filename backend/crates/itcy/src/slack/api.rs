@@ -231,7 +231,7 @@ pub async fn post_propose_batch(
     post_thread(bot_token, channel, header, items).await
 }
 
-/// Overview in-channel, then Press, For you, Following, Twitter search, Interchouette.
+/// Overview in-channel, then Press, Rust, For you, Following, Twitter search, Interchouette.
 ///
 /// # Errors
 ///
@@ -244,6 +244,8 @@ pub async fn post_digest_channel(
     post_message_ex(bot_token, channel, &post.overview, None, false).await?;
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.press_title, &post.press_items).await?;
+    tokio::time::sleep(POST_GAP).await;
+    post_thread(bot_token, channel, &post.rust_title, &post.rust_items).await?;
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.for_you_title, &post.for_you_items).await?;
     tokio::time::sleep(POST_GAP).await;

@@ -123,7 +123,8 @@ pub async fn ship_tweet_reply(
     state_db_path: impl AsRef<Path>,
     url: &str,
 ) -> Result<String, String> {
-    let (target, ctx, reply, _trace) = draft_tweet_reply_parts(llm, url).await?;
+    let (target, ctx, reply, trace) = draft_tweet_reply_parts(llm, url).await?;
+    let reply = crate::llm::disclosure::with_disclosure(&reply, &trace);
     if !fits_x_limit(&reply) {
         return Err(format!(
             "reply is {} weighted chars (X limit {X_CHAR_LIMIT}); shorten with instructions in chat",
@@ -278,28 +279,53 @@ async fn generate_reply(
     llm: &Arc<FailoverRouter>,
     ctx: &XReplyContext,
 ) -> Result<(String, crate::llm::client::CompletionTrace), String> {
-    let user = tweet_reply_user_message(&ctx.author, &ctx.tweet_body);
-    let (reply, trace) = complete_x_reply(llm, &user).await?;
-    if !reply_echoes_parent(&reply, &ctx.tweet_body) {
-        return Ok((reply, trace));
-    }
-    let louder = format!(
-        "{user}\n\nPRIOR DRAFT WAS A PARAPHRASE OF THE PARENT TWEET. That is forbidden. \
-Write a new reply with a distinct angle. Do not restate the tweet."
+    let user = format!(
+        "{}\n\nKeep the reply concise: aim for at most 140 weighted characters. \
+An AI disclosure will be added separately and the whole post must fit 280 weighted characters.",
+        tweet_reply_user_message(&ctx.author, &ctx.tweet_body)
     );
-    let (retry, trace2) = complete_x_reply(llm, &louder).await?;
-    if reply_echoes_parent(&retry, &ctx.tweet_body) {
-        return Err(
-            "writer paraphrased the parent tweet; try /rework with a concrete angle".into(),
-        );
+    let mut feedback = String::new();
+    for _ in 0..3 {
+        let (reply, trace) = complete_x_reply(llm, &format!("{user}{feedback}")).await?;
+        if reply_echoes_parent(&reply, &ctx.tweet_body) {
+            feedback = "\n\nPrior draft paraphrased the parent. Write a distinct reply.".into();
+            continue;
+        }
+        let model = format!("reply-comment/x | {}", trace.model_label());
+        match validate_x_reply_with_disclosure(
+            &reply,
+            &model,
+            trace.prompt_tokens,
+            trace.completion_tokens,
+        ) {
+            Ok(()) => return Ok((reply, trace)),
+            Err(error) => {
+                feedback = format!("\n\n{error} Rewrite much shorter, preserving the main point. Output only the reply, not the disclosure.");
+            }
+        }
     }
-    if !fits_x_limit(&retry) {
-        return Err(format!(
-            "LLM reply is {} weighted chars (X limit {X_CHAR_LIMIT})",
-            x_weighted_len(&retry)
-        ));
+    Err(format!(
+        "Could not produce a valid X reply after three attempts. {feedback}"
+    ))
+}
+
+pub(crate) fn validate_x_reply_with_disclosure(
+    reply: &str,
+    model: &str,
+    tokens_in: u32,
+    tokens_out: u32,
+) -> Result<(), String> {
+    let full =
+        crate::llm::disclosure::ensure_stored_disclosure(reply, model, tokens_in, tokens_out);
+    let weighted = x_weighted_len(&full);
+    if weighted <= X_CHAR_LIMIT {
+        return Ok(());
     }
-    Ok((retry, trace2))
+    let footer = crate::llm::disclosure::format_disclosure_parts(model, tokens_in, tokens_out);
+    let budget = X_CHAR_LIMIT.saturating_sub(x_weighted_len(&format!("\n\n{footer}")));
+    Err(format!(
+        "Reply including AI disclosure is {weighted} weighted characters (X limit {X_CHAR_LIMIT}); reply text must be at most {budget} weighted characters."
+    ))
 }
 
 async fn complete_x_reply(
@@ -319,12 +345,6 @@ async fn complete_x_reply(
         return Err("LLM returned an empty reply".into());
     }
     let reply = ensure_one_emoji(&sanitize_itcy_text(raw));
-    if !fits_x_limit(&reply) {
-        return Err(format!(
-            "LLM reply is {} weighted chars (X limit {X_CHAR_LIMIT})",
-            x_weighted_len(&reply)
-        ));
-    }
     Ok((reply, trace))
 }
 
@@ -428,6 +448,102 @@ fn author_from_includes(body: &serde_json::Value, author_id: Option<&str>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::client::{LlmClient, LlmError, LlmResponse, LlmToolDef, LlmUsage};
+    use crate::llm::router::{ChainCandidate, TaskChains};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+
+    struct SequenceWriter(Mutex<VecDeque<String>>, Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl LlmClient for SequenceWriter {
+        fn provider_id(&self) -> &'static str {
+            "fixture"
+        }
+        async fn chat(
+            &self,
+            messages: &[LlmMessage],
+            _: &str,
+            _: Option<&[LlmToolDef]>,
+        ) -> Result<LlmResponse, LlmError> {
+            self.1.lock().unwrap().push(messages[1].content.clone());
+            Ok(LlmResponse {
+                message: LlmMessage::assistant(
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected LLM call"),
+                ),
+                finish_reason: "stop".into(),
+                usage: Some(LlmUsage {
+                    prompt_tokens: 489,
+                    completion_tokens: 59,
+                }),
+            })
+        }
+    }
+
+    #[test]
+    fn disclosure_budget_enforces_exact_weighted_limit() {
+        let model = "reply-comment/x | ollama/qwen3.5:9b";
+        let footer = crate::llm::disclosure::format_disclosure_parts(model, 489, 59);
+        let budget = X_CHAR_LIMIT - x_weighted_len(&format!("\n\n{footer}"));
+        let text = "a".repeat(budget);
+        assert_eq!(x_weighted_len(&format!("{text}\n\n{footer}")), 280);
+        assert!(validate_x_reply_with_disclosure(&text, model, 489, 59).is_ok());
+        assert!(validate_x_reply_with_disclosure(&format!("{text}a"), model, 489, 59).is_err());
+        assert!(
+            validate_x_reply_with_disclosure(&"🦉".repeat(budget / 2 + 1), model, 489, 59).is_err()
+        );
+    }
+
+    #[test]
+    fn reported_reply_is_rejected_with_its_real_disclosure() {
+        let reply = "Le seul truc qu'on a stoppé : relire nos propres emails avant de les envoyer. Si la phrase est claire, on l'envoie. Si pas, ça ne va pas passer sans correction humaine après coup. On a trop de bruit dans notre boîte de réception. 🦉";
+        let model = "reply-comment/x | ollama/qwen3.5:9b";
+        let full = crate::llm::disclosure::ensure_stored_disclosure(reply, model, 489, 59);
+        assert_eq!(x_weighted_len(&full), 321);
+        assert!(validate_x_reply_with_disclosure(reply, model, 489, 59).is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_retries_when_disclosure_makes_reply_too_long() {
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([
+                "Unrelated concrete thought. ".repeat(9),
+                "A fresh idea for builders. 🦉".into(),
+            ])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client.clone() as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Freeform,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let (reply, trace) = generate_reply(
+            &router,
+            &XReplyContext {
+                author: "Someone".into(),
+                tweet_body: "A completely different parent question.".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, "A fresh idea for builders. 🦉");
+        assert!(client.1.lock().unwrap()[1].contains("including AI disclosure"));
+        assert!(validate_x_reply_with_disclosure(
+            &reply,
+            &format!("reply-comment/x | {}", trace.model_label()),
+            trace.prompt_tokens,
+            trace.completion_tokens
+        )
+        .is_ok());
+    }
 
     #[test]
     fn parse_status_url_with_handle() {

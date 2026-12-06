@@ -122,21 +122,25 @@ impl SlackRuntime {
                         crate::sources::draft_footer::slack_paste_safe_linkedin_message(&restored)
                     } else if crate::sources::reply_comment::is_reply_id(&row.draft_id) {
                         let prose = crate::llm::disclosure::strip_trailing_disclosures(&restored);
-                        let fenced =
-                            crate::sources::draft_footer::slack_paste_safe_reply_body(prose);
                         let disclosure = crate::llm::disclosure::format_disclosure_parts(
                             &row.model,
                             row.tokens_in,
                             row.tokens_out,
                         );
-                        if fenced.is_empty() {
-                            disclosure
+                        if row.draft_id.starts_with("XREPLY-") {
+                            crate::sources::reply_comment::x_reply_slack_body(prose, &disclosure)
                         } else {
-                            format!("{fenced}\n\n{disclosure}")
+                            let fenced =
+                                crate::sources::draft_footer::slack_paste_safe_reply_body(prose);
+                            if fenced.is_empty() {
+                                disclosure
+                            } else {
+                                format!("{fenced}\n\n{disclosure}")
+                            }
                         }
                     } else if row.draft_id.starts_with("TWEET-") {
                         let original =
-                            crate::sources::draft_footer::slack_highlight_active_link(&restored);
+                            crate::sources::draft_footer::slack_paste_safe_tweet_message(&restored);
                         let preview = match crate::publish::tweet_preview_for_operator(&restored) {
                             Ok(preview) => preview,
                             Err(err) => format!("Layout blocked; /rework before publishing: {err}"),

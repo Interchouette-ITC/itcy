@@ -110,7 +110,8 @@ pub fn is_shortener_url(url: &str) -> bool {
 #[must_use]
 pub fn is_junk_or_search_url(url: &str) -> bool {
     let l = url.to_ascii_lowercase();
-    if is_linkedin_host(&l)
+    if is_social_share_url(&l)
+        || is_linkedin_host(&l)
         || l.contains("google.com/search")
         || l.contains("google.com/sorry")
         || l.contains("search.brave.com")
@@ -137,6 +138,25 @@ pub fn is_junk_or_search_url(url: &str) -> bool {
         return true;
     }
     host_is_placeholder(&l)
+}
+
+/// Sharing actions are not source pages, even when they are reachable.
+#[must_use]
+pub fn is_social_share_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(host) = url_host(&lower) else {
+        return false;
+    };
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let path = url_path_lower(&lower)
+        .unwrap_or("")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    host == "wa.me"
+        || (host == "bsky.app" && (path == "/intent" || path.starts_with("/intent/")))
+        || (host == "threads.net" && (path == "/intent" || path.starts_with("/intent/")))
+        || (host == "mastodon.social" && (path == "/share" || path.starts_with("/share/")))
 }
 
 /// RFC-ish placeholders and model-invented `example-*` hosts (e.g. example-news-site.com).
@@ -565,6 +585,28 @@ pub fn normalize_url_key(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn social_share_actions_are_not_citation_urls() {
+        for url in [
+            "https://bsky.app/intent/compose",
+            "https://mastodon.social/share",
+            "https://www.threads.net/intent/post",
+            "https://wa.me",
+        ] {
+            assert!(is_junk_or_search_url(url), "{url}");
+            assert!(!is_allowed_tweet_cite(url), "{url}");
+        }
+        assert!(!is_social_share_url(
+            "https://bsky.app/profile/example/post/abc"
+        ));
+        assert!(!is_social_share_url(
+            "https://threads.net/@example/post/abc"
+        ));
+        assert!(!is_social_share_url(
+            "https://example.com/shareholder-report"
+        ));
+    }
 
     #[test]
     fn decrypt_co_is_not_shortener_or_junk() {

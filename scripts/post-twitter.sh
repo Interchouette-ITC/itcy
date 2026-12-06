@@ -193,7 +193,7 @@ for try_port in "${PORT_CANDIDATES[@]}"; do
   nohup "${BROWSER_BIN}" \
     "${BRAVE_ARGS_BASE[@]}" \
     --remote-debugging-port="${try_port}" \
-    >"${BRAVE_LOG}" 2>&1 &
+    >"${BRAVE_LOG}" 2>&1 9>&- &
   BRAVE_PID=$!
   for _ in $(seq 1 50); do
     if ! kill -0 "${BRAVE_PID}" 2>/dev/null; then

@@ -22,7 +22,7 @@ fn open_tweet_next(id: &str) -> String {
 }
 
 fn slack_tweet_body(body: &str) -> String {
-    crate::sources::draft_footer::slack_highlight_active_link(body)
+    crate::sources::draft_footer::slack_paste_safe_tweet_message(body)
 }
 
 impl SlackRuntime {

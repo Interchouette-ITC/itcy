@@ -18,21 +18,14 @@ pub fn is_in_post_https_line(line: &str) -> bool {
         && crate::sources::url_hygiene::publisher_host(t).is_some()
 }
 
-/// True when a line is only a markdown link or a bare https URL (drop on normalize).
+/// True when a line is only a bare https URL (drop on normalize).
 #[must_use]
 fn is_url_only_line(line: &str) -> bool {
     let t = line.trim();
     if t.is_empty() {
         return false;
     }
-    if is_in_post_https_line(t) {
-        return true;
-    }
-    // `[label](https://…)` possibly alone on the line
-    if t.starts_with('[') && t.contains("](https://") && t.ends_with(')') {
-        return true;
-    }
-    false
+    t.split_whitespace().count() == 1 && is_in_post_https_line(t)
 }
 
 /// Byte index of the operator footer (`Link options` / disclosure), if any.
@@ -277,21 +270,12 @@ fn strip_inline_markdown_links(line: &str) -> String {
     while let Some(open) = rest.find('[') {
         out.push_str(&rest[..open]);
         let after = &rest[open..];
-        // `[label](href)` - https href with a real host: drop whole token (bare line owns the URL);
-        // empty / non-https href: keep label as plain text.
+        // Keep the label as prose; the selected URL is appended separately.
         if let Some(mid) = after.find("](") {
             let label = &after[1..mid];
             let href_start = mid + 2;
             if let Some(close_rel) = after[href_start..].find(')') {
-                let href = after[href_start..href_start + close_rel].trim();
                 let after_token = &after[href_start + close_rel + 1..];
-                let scrubbed = crate::sources::url_hygiene::scrub_https_url(href);
-                if scrubbed.starts_with("https://")
-                    && crate::sources::url_hygiene::publisher_host(&scrubbed).is_some()
-                {
-                    rest = after_token;
-                    continue;
-                }
                 out.push_str(label);
                 rest = after_token;
                 continue;
@@ -492,6 +476,30 @@ https://huggingface.co/Fortytwo-Network/Strand-Rust-Coder-14B-v1-GGUF
     fn non_https_markdown_keeps_label() {
         let out = strip_inline_markdown_links("see [docs](relative/path) now");
         assert_eq!(out, "see docs now");
+    }
+
+    #[test]
+    fn citation_cleanup_preserves_linked_opening_and_url_leading_prose() {
+        let cite = "https://x.com/opencode/status/2126433856370638952";
+        let body = format!(
+            "[OpenCode Rune chooses a](https://example.com/rune) native framework 🦉 over Electron.\n\n{cite} More context follows."
+        );
+        let out = set_single_in_post_url(&body, cite);
+        assert!(
+            out.contains("OpenCode Rune chooses a native framework"),
+            "{out}"
+        );
+        assert!(out.contains("More context follows."), "{out}");
+        assert_eq!(out.matches(cite).count(), 1, "{out}");
+    }
+
+    #[test]
+    fn citation_cleanup_preserves_standalone_linked_prose() {
+        let out = set_single_in_post_url(
+            "[OpenCode Rune is here.](https://example.com/rune)",
+            "https://example.com/rune",
+        );
+        assert!(out.contains("OpenCode Rune is here."), "{out}");
     }
 
     #[test]

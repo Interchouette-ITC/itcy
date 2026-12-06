@@ -14,6 +14,20 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[test]
+fn titania_hashtags_and_link_cannot_pass_publication_gate() {
+    let body = "Tweet ID: TWEET-20261129-000274\n\n#AI #Chips #Titania\n\nhttps://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-\n\nLink: 1\n1. https://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-";
+    let error = itcy::publish::tweet_texts_for_api(body).unwrap_err();
+    assert!(error.to_string().contains("no commentary"), "{error}");
+    for text in [
+        "#AI #Chips #Titania https://example.com/a",
+        "@AxeleraAI 🦉 #AI",
+    ] {
+        assert!(itcy::publish::tweet_texts_for_api(text).is_err());
+    }
+    assert!(itcy::publish::tweet_texts_for_api("Titania is an inference chip. 🦉\n\n#AI").is_ok());
+}
+
+#[test]
 fn tweet_216_keeps_every_word_including_coffee() {
     assert!(
         itcy::publish::tweet_texts_for_api(OPENCRABS).is_err(),

@@ -3,6 +3,9 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -116,6 +119,7 @@ test("ship scripts take brave.lock (no concurrent CDP steal)", () => {
       "utf8"
     );
     assert.match(src, /twitter_brave_acquire_lock/, name);
+    assert.match(src, /nohup "\$\{BROWSER_BIN\}"[\s\S]*?9>&- &/, `${name} must not pass the lock to Brave`);
     assert.match(
       src,
       /twitter_brave_port_free|twitter_brave_cdp_ready|twitter_brave_pick_cdp_port/,
@@ -132,6 +136,37 @@ test("ship scripts take brave.lock (no concurrent CDP steal)", () => {
     "utf8"
   );
   assert.match(postSh, /timeout --signal=TERM/);
+});
+
+test("a surviving browser cannot retain the shell's Brave lock", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "itcy-brave-lock-test-"));
+  const lockHelper = fileURLToPath(new URL("./lib/twitter-brave-lock.sh", import.meta.url));
+  const child = spawn("bash", ["-c", `
+    . "$1"
+    twitter_brave_acquire_lock "$2" 2 || exit 1
+    sleep 30 9>&- </dev/null >/dev/null 2>&1 &
+    echo "$!"
+  `, "bash", lockHelper, dir], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  let errors = "";
+  child.stdout.on("data", (data) => { output += data; });
+  child.stderr.on("data", (data) => { errors += data; });
+  let browserPid;
+  try {
+    const code = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    });
+    assert.equal(code, 0, errors);
+    browserPid = Number(output.trim());
+    assert.ok(Number.isInteger(browserPid) && browserPid > 0);
+    process.kill(browserPid, 0);
+    const probe = spawnSync("flock", ["-n", path.join(dir, "brave.lock"), "true"]);
+    assert.equal(probe.status, 0, probe.stderr?.toString());
+  } finally {
+    if (browserPid) process.kill(browserPid, "SIGTERM");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("statusFromHref keeps /i/ as handle i", () => {
@@ -231,6 +266,18 @@ test("posted text matching tolerates URL cards but never a missing prose sentenc
   assert.ok(postedTextMatches(prose, `${prose}\n\nhttps://example.com/article`));
   assert.ok(postedTextMatches(`${prose}\n\nhttps://t.co/123`, `${prose}\n\nhttps://example.com/article`));
   assert.equal(postedTextMatches("A complete", prose), false);
+});
+
+test("Carbon root resolves when X capitalizes a mentioned handle", () => {
+  const before = "2126306844582809803";
+  const id = "2126310551483490365";
+  const approved = "Wow, @google really mogged with Carbon, no, not the Gemini model, I mean the C++ successor language. 🦉\n\nBuilders have been waiting for a standard that doesn't need as many patches to feel like modern code. ⚙️";
+  const rendered = approved.replace("@google", "@Google");
+  const scan = { articles: [{ text: rendered, statusHrefs: [`/Interchouette/status/${id}`] }] };
+  assert.equal(pickLatestOwnPost(scan, [], before, approved).id, id);
+  assert.equal(postedTextMatches(rendered.replace("Builders", "builders"), approved), false);
+  assert.equal(postedTextMatches(rendered.replace("@Google", "@Other"), approved), false);
+  assert.equal(postedTextMatches(rendered.replace("patches", "changes"), approved), false);
 });
 
 test("Relate reply under Cisco cannot be confirmed as a successful Relate thread", () => {

@@ -23,6 +23,7 @@ import {
   composerBox,
   composerText,
   profilePostButton,
+  replyButton,
   scanProfileTimeline,
   submitPostButton,
 } from "./x-ship-ui.mjs";
@@ -375,7 +376,7 @@ async function clickPost(scope) {
   const cap = await captureOverlay(waitPage, "post-no-confirm");
   const still = await composerStillOpen(scope);
   fail(
-    `Post did not clear composer or show toast (composer_still_open=${still}; tweet was not created). screenshot=${relArtifact(cap.png)}`
+    `Post did not clear composer or show toast (composer_still_open=${still}); submission outcome is unknown, verify before retrying. screenshot=${relArtifact(cap.png)}`
   );
   return null;
 }
@@ -442,14 +443,13 @@ async function postReply(replyPage, replyText, parent, excludeIds) {
     );
     if (!matched) fail(`reply parent ${parent.id} does not match the published root text`);
   }
-  const btn = replyPage.locator(
-    `a[href="/compose/post?in_reply_to=${parent.id}"]:visible`
-  ).or(
-    replyPage.locator("article")
-      .filter({ has: replyPage.locator(`a[href$="/status/${parent.id}"]`) })
-      .locator('[data-testid="reply"]:visible')
-  ).first();
-  await btn.waitFor({ state: "visible", timeout: 20000 });
+  const btn = replyButton(replyPage, parent.id);
+  try {
+    await btn.waitFor({ state: "visible", timeout: 20000 });
+  } catch (e) {
+    const cap = await captureOverlay(replyPage, "reply-control-missing");
+    fail(`reply control for parent ${parent.id} missing: ${e.message}. screenshot=${relArtifact(cap.png)} html=${relArtifact(cap.html)}`);
+  }
   await btn.click();
   await replyPage.waitForTimeout(800);
   const scope = await activeComposerScope(replyPage);
@@ -494,6 +494,7 @@ async function postRootTweet(rootPage, text, quoteId, excludeIds, beforeId) {
   if (quoteId) {
     const scope = await openQuoteComposer(rootPage, quoteId);
     await fillComposer(rootPage, text, scope);
+    pendingThreadRoot = { id: "unresolved", url: "unresolved" };
     rootToastHref = await clickPost(scope);
   } else {
     await clickProfilePost(rootPage);
@@ -507,6 +508,7 @@ async function postRootTweet(rootPage, text, quoteId, excludeIds, beforeId) {
     }
     const scope = await activeComposerScope(rootPage);
     await fillComposer(rootPage, text, scope);
+    pendingThreadRoot = { id: "unresolved", url: "unresolved" };
     rootToastHref = await clickPost(scope);
   }
 

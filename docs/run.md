@@ -64,6 +64,8 @@ Ongoing adds: Slack `/enrich` (Tor, post URLs) and `/ingest` (public pages).
 
 Thin-page `/ingest` fallback only (`scripts/fetch-public-page.sh`). Default unchanged. Set `ITCY_PW_BROWSER=obscura` in `.env` to try Obscura CDP; install binary under `tools/obscura/`. Compare baseline vs Obscura: `make obscura-parity`. Draft research (`playwright-mcp.sh`) and X ship are unchanged.
 
+Public fetches can still be denied by the publisher or show a bot challenge. `/ingest` reports these failures rather than storing the challenge as an article; use an accessible source or obtain the article from the publisher.
+
 ## GitHub wake
 
 ITCy listens on `POST /hooks/github` (loopback). Point a GitHub webhook at your ingress so BAT Approve reaches the process. HMAC verification belongs on the ingress, not in this binary.
@@ -72,6 +74,16 @@ ITCy listens on `POST /hooks/github` (loopback). Point a GitHub webhook at your 
 
 Socket Mode. Channel and bot tokens via `.env` as named in `[slack]`. Without them, HTTP still runs.
 
+`/daily_digest` posts PRESS, then RUST, followed by the existing home, Twitter
+search and Interchouette sections. RUST has up to 20 independently selected
+items from the existing X search results; the content must identify Rust
+programming or its tooling, rather than merely matching a Rust search query.
+For digest runs, the browser collector fetches up to 10 results per Rust search
+instead of three; standalone searches retain their existing limit.
+Query fairness, per-author limits, and prior-day deduplication still apply.
+The RUST items retain their normal `/propose_draft` and `/propose_tweet` actions.
+Existing saved digests keep their original sections.
+
 `/draft_about` creates a LinkedIn `DRAFT-` reference; `/tweet_about` creates an X
 `TWEET-` reference. `/accept` routes by that reference, not by the word "draft"
 in the message. Each command has isolated research identity and tool policy,
@@ -79,6 +91,14 @@ including concurrent Slack events and localhost injections. A new item in a
 digest batch cannot reuse the previous item's session ID. "Saved as open" and
 acceptance hints appear only after persistence succeeds with the allocated ID;
 save errors are returned explicitly instead.
+
+Tweet prose is fenced in Slack for copy/paste, while its ID and link controls stay
+outside the block. New tweet drafts preserve hashtags when inserting handles and
+repair malformed `#@name` tags as `#name`. Older stored drafts containing such
+tags must be reworked before approval or publishing.
+Tweet research sessions also record each raw writer response and its finish
+reason in `tweet_writer_responses.txt`, so cleanup problems can be diagnosed
+against the original output.
 
 BAT PR titles stay within 80 characters, including the prefix and publication ID
 (well below GitHub's 256-character limit). Long subjects are shortened only in the
@@ -106,6 +126,14 @@ unchanged; `/change_url` can override its selection before acceptance.
 
 ## X
 
+`/reply_comment` status fetch supports both legacy X tweet test IDs and the
+redesigned article markup. It requires the requested status permalink and reads
+only that article's post text, not a parent or nested quoted post.
+X replies include the AI model and token disclosure in the published reply;
+the complete text, including the disclosure, must fit X's 280-weighted limit.
+Drafting and AI rework retry overlong replies with a calculated text budget;
+an oversized replacement is rejected before saving, never silently truncated.
+
 X ship supports both the legacy test-ID controls and the redesigned
 `/compose/post` sidebar link, textarea, and dialog Post/Reply buttons. It checks
 both native and ARIA disabled states before submitting. A missing control does
@@ -114,14 +142,21 @@ saved under `pw/screenshots/x-ship/`.
 Reply textareas use the distinct `Post your reply` label/placeholder; root-post
 textareas use `What's happening?`. Both are recognized, including when an inline
 reply textarea and the reply dialog are visible together.
+The parent post's Reply button is selected within its own article, supporting
+both legacy test IDs and the redesigned accessible button label. Missing reply
+controls save a screenshot and HTML before failing.
+Ship, status and pulse hold the shared Brave lock in their shell, but do not
+pass its file descriptor to Brave; an orphaned browser cannot retain the lock
+after the owning shell exits.
 Root posts, overflow replies, and standalone replies use the visible composer
 dialog when present, keeping text entry and submission in the same scope rather
 than mixing the background inline reply box with the dialog's Reply button.
 Disabled-submit failures also save a screenshot and HTML; they do not assume the
 text exceeded the character limit.
-Previous partial-thread failures remain in the audit log but do not block
-`/retry_bat`. A retry runs the normal publish flow and may create a new root
-tweet even if an earlier attempt already posted one.
+An unresolved production partial-thread failure blocks a fresh root publish on
+`/retry_bat`. Verify the existing root and reply before recovery; a reply may
+already have been submitted even when its confirmation failed. A previously
+successful production ship is returned from the audit instead of posting again.
 Status resolution uses the highest own status ID (including replies), not the
 first profile card. After submission, the selected post must match the complete
 submitted prose. Overflow replies verify the parent's status ID and root text
@@ -135,7 +170,7 @@ Playwright installation:
 ```bash
 PLAYWRIGHT_REQUIRE_FROM=/absolute/path/to/playwright/package.json \
 ITCY_BROWSER_EXECUTABLE=/usr/bin/brave-browser \
-node --test scripts/x-ship-ui.test.mjs
+node --test scripts/x-ship-ui.test.mjs scripts/twitter-status-ui.test.mjs
 ```
 
 Digest pulse and production ship use Brave against a local profile (`scripts/fetch-twitter-pulse.sh`, `scripts/post-twitter.sh`, `scripts/open-twitter-login.sh`). Optional Bearer API when `TWITTER_BEARER` is set.

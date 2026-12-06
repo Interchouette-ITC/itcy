@@ -7599,3 +7599,10 @@ linkedin = "@pydantic"
 x = "@pydantic"
 linkedin_url = "https://www.linkedin.com/company/pydantic/"
 x_url = "https://x.com/pydantic"
+
+[[handle]]
+name = "QuixiAI"
+linkedin = "@QuixiAI"
+x = "@QuixiAI"
+linkedin_url = "https://www.linkedin.com/company/quixiai/"
+x_url = "https://x.com/quixiai"

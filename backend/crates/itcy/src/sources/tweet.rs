@@ -339,7 +339,19 @@ async fn complete_tweet_writer(
         .complete_with_tools(TaskKind::Draft, &messages, None, 0)
         .await
     {
-        Ok((response, trace)) => Ok((response.message.content, trace)),
+        Ok((response, trace)) => {
+            if let Some(dir) = ctx.session_dir {
+                if let Err(e) = append_tweet_writer_response(
+                    dir,
+                    &trace,
+                    &response.finish_reason,
+                    &response.message.content,
+                ) {
+                    warn!(error = %e, dir = %dir.display(), "load_tweet: could not record writer response");
+                }
+            }
+            Ok((response.message.content, trace))
+        }
         Err(e) => {
             end_session_best_effort(
                 ctx.tools,
@@ -350,6 +362,26 @@ async fn complete_tweet_writer(
             Err(e.into())
         }
     }
+}
+
+fn append_tweet_writer_response(
+    dir: &Path,
+    trace: &CompletionTrace,
+    finish_reason: &str,
+    content: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("tweet_writer_responses.txt"))?;
+    writeln!(
+        file,
+        "=== model={} finish_reason={} ===\n{}\n",
+        trace.model_label(),
+        finish_reason,
+        content
+    )
 }
 
 fn finalize_tweet_writer_body(content: &str, subject: &str) -> Result<String, RagError> {
@@ -381,14 +413,14 @@ pub(crate) fn tweet_names_subject_entity(body: &str, subject: &str) -> bool {
     keys.iter().any(|k| bl.contains(&k.to_ascii_lowercase()))
 }
 
-fn tweet_has_commentary_beats(body: &str) -> bool {
-    body.split("\n\n").any(|para| {
-        let t = para.trim();
-        if t.is_empty() || t.starts_with("https://") {
-            return false;
-        }
-        !t.split_whitespace()
-            .all(|tok| tok.starts_with('#') && tok.len() > 1)
+pub(crate) fn tweet_has_commentary_beats(body: &str) -> bool {
+    body.split_whitespace().any(|token| {
+        let token = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | '.'));
+        !token.starts_with('#')
+            && !token.starts_with('@')
+            && !token.starts_with("https://")
+            && !token.starts_with("http://")
+            && token.chars().any(char::is_alphabetic)
     })
 }
 
@@ -497,6 +529,40 @@ mod tests {
 
     struct SequenceWriter(Mutex<VecDeque<String>>);
 
+    #[test]
+    fn tweet_writer_response_log_preserves_each_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = CompletionTrace {
+            provider: "fixture".into(),
+            model: "model".into(),
+            prompt_tokens: 1,
+            completion_tokens: 2,
+        };
+        append_tweet_writer_response(dir.path(), &trace, "stop", "first").unwrap();
+        append_tweet_writer_response(dir.path(), &trace, "length", "second").unwrap();
+        let log = std::fs::read_to_string(dir.path().join("tweet_writer_responses.txt")).unwrap();
+        assert!(log.contains("finish_reason=stop ===\nfirst\n"), "{log}");
+        assert!(log.contains("finish_reason=length ===\nsecond\n"), "{log}");
+    }
+
+    #[test]
+    fn rune_linked_opening_survives_tweet_citation_pipeline() {
+        let cite = "https://x.com/opencode/status/2126433856370638952";
+        let raw = "[OpenCode Rune chooses a](https://example.com/rune) native framework 🦉 over Electron for snappy runs. 🦀\n\nBuilders can try Rune. 🚀\n\n#Rust #Desktop #opencode";
+        let scrubbed =
+            finalize_tweet_writer_body(raw, "Rune from OpenCode replaced Electron with Rust")
+                .unwrap();
+        let (body, _) = attach_tweet_cites(&scrubbed, &[cite.into()], "TWEET-test", cite);
+        let parts = crate::publish::tweet_texts_for_api(&body).unwrap();
+        let public = parts.join("\n\n");
+        assert!(
+            public.contains("OpenCode Rune chooses a native framework"),
+            "{public}"
+        );
+        assert!(public.contains("Builders can try Rune."), "{public}");
+        assert_eq!(public.matches(cite).count(), 1, "{public}");
+    }
+
     #[async_trait::async_trait]
     impl LlmClient for SequenceWriter {
         fn provider_id(&self) -> &'static str {
@@ -551,6 +617,108 @@ mod tests {
             }
             assert!(client.0.lock().unwrap().is_empty(), "exactly two attempts");
         }
+    }
+
+    #[tokio::test]
+    async fn tweet_writer_records_raw_responses_across_retry() {
+        let invalid = "Rust tooling with no complete sentence ".repeat(20);
+        let valid = "Rust makes builds predictable. 🦀\n\n#Rust";
+        let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from([
+            invalid.clone(),
+            valid.to_string(),
+        ]))));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".to_string(), client as Arc<dyn LlmClient>)]);
+        let router = FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Draft,
+                vec![ChainCandidate::new("fixture", "fixture")],
+            ),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir.path().to_path_buf();
+        run_tweet_phase(
+            &router,
+            "Rust",
+            "Rust tooling",
+            &[],
+            false,
+            Some(&session),
+            None,
+        )
+        .await
+        .unwrap();
+        let log = std::fs::read_to_string(session.join("tweet_writer_responses.txt")).unwrap();
+        assert!(log.contains(&invalid), "{log}");
+        assert!(log.contains(valid), "{log}");
+        assert_eq!(log.matches("finish_reason=stop").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn titania_hashtag_only_writer_retries_and_never_saves_empty_commentary() {
+        let invalid = "#AI #Chips #Titania\nhttps://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-";
+        let valid = "Titania is Axelera AI's inference chip. 🦉\n\n#AI #Chips #Titania";
+        for recover in [true, false] {
+            let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from([
+                invalid.to_string(),
+                if recover {
+                    valid.to_string()
+                } else {
+                    invalid.to_string()
+                },
+            ]))));
+            let clients: HashMap<String, Arc<dyn LlmClient>> =
+                HashMap::from([("fixture".to_string(), client.clone() as Arc<dyn LlmClient>)]);
+            let router = FailoverRouter::new(
+                clients,
+                TaskChains::new().with_chain(
+                    TaskKind::Draft,
+                    vec![ChainCandidate::new("fixture", "fixture")],
+                ),
+            );
+            let result = run_tweet_phase(
+                &router,
+                "Titania from Axelera AI, cite https://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-",
+                "Titania is Axelera AI's inference chip.",
+                &[],
+                true,
+                None,
+                None,
+            )
+            .await;
+            if recover {
+                assert!(result.unwrap().0.contains("Titania is Axelera"));
+            } else {
+                assert!(result.is_err());
+            }
+            assert!(client.0.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn titania_social_sharing_links_never_fill_citation_slots() {
+        let article = "https://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-";
+        let actual_source = "https://another.itcy.test/titania";
+        let urls: Vec<String> = [
+            article,
+            "https://bsky.app/intent/compose",
+            "https://mastodon.social/share",
+            "https://www.threads.net/intent/post",
+            "https://wa.me",
+            actual_source,
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let pool = crate::sources::publisher_url::cap_publisher_urls_by_domain(urls, 5);
+        let (_, options) = attach_tweet_cites(
+            "Titania is Axelera AI's inference chip.\n\n#AI #Chips #Titania",
+            &pool,
+            "TWEET-20261129-000274",
+            &format!("Titania from Axelera AI, cite {article}"),
+        );
+        assert_eq!(options, vec![article, actual_source]);
     }
 
     #[test]
