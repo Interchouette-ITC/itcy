@@ -269,10 +269,7 @@ impl PublishAuditStore {
                 |row| row.get(0),
             )
             .optional()?;
-        match id {
-            Some(id) => self.get(id),
-            None => Ok(None),
-        }
+        id.map_or_else(|| Ok(None), |id| self.get(id))
     }
 }
 
