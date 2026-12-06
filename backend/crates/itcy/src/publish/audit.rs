@@ -222,6 +222,55 @@ impl PublishAuditStore {
             .optional()?;
         Ok(row)
     }
+
+    /// Returns an unresolved production X partial-thread failure for either artefact ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAuditError::Open`] on `SQLite` failure.
+    pub fn unresolved_x_partial(
+        &self,
+        post_id: &str,
+        tweet_id: &str,
+    ) -> Result<Option<String>, PublishAuditError> {
+        self.conn
+            .query_row(
+                "SELECT error FROM publish_audit
+                 WHERE draft_id IN (?1, ?2) AND mode = 'production'
+                   AND status = 'error' AND error LIKE '%partial X thread:%'
+                   AND id > COALESCE((
+                     SELECT MAX(id) FROM publish_audit
+                     WHERE draft_id IN (?1, ?2) AND mode = 'production' AND status = 'ok'
+                   ), 0)
+                 ORDER BY id DESC LIMIT 1",
+                params![post_id, tweet_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(PublishAuditError::Open)
+    }
+
+    /// Returns the latest successful production X ship for either artefact ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAuditError::Open`] on `SQLite` failure.
+    pub fn latest_x_success(
+        &self,
+        post_id: &str,
+        tweet_id: &str,
+    ) -> Result<Option<PublishAuditRow>, PublishAuditError> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM publish_audit WHERE draft_id IN (?1, ?2)
+             AND mode = 'production' AND status = 'ok' ORDER BY id DESC LIMIT 1",
+                params![post_id, tweet_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map_or_else(|| Ok(None), |id| self.get(id))
+    }
 }
 
 fn body_preview(body: &str, max_chars: usize) -> String {
@@ -296,6 +345,80 @@ mod tests {
         assert_eq!(got.status, "error");
         assert_eq!(got.mode, "production");
         assert!(got.error.as_deref().unwrap_or("").contains("no token"));
+    }
+
+    #[test]
+    fn x_partial_and_success_are_scoped_to_id_and_production() {
+        let dir = TempDir::new().unwrap();
+        let store = PublishAuditStore::open(dir.path().join("x.db")).unwrap();
+        let request = PublishRequest {
+            draft_id: Some("XPOST-1".into()),
+            pubs_pr_number: Some(7),
+            body: "approved body".into(),
+        };
+        let partial = PublishError::Other("partial X thread: root=123; reply failed".into());
+        store
+            .insert(&PublishAuditWrite::from_err(
+                &request,
+                PublishMode::Production,
+                &partial,
+            ))
+            .unwrap();
+        store
+            .insert(&PublishAuditWrite::from_err(
+                &request,
+                PublishMode::Production,
+                &PublishError::Other("later unrelated failure".into()),
+            ))
+            .unwrap();
+        assert!(store
+            .unresolved_x_partial("XPOST-1", "TWEET-1")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .unresolved_x_partial("XPOST-2", "TWEET-2")
+            .unwrap()
+            .is_none());
+        let result = PublishResult {
+            mode: PublishMode::Playground,
+            linkedin_urn: Some("mock".into()),
+            linkedin_url: None,
+            detail: "mock".into(),
+        };
+        store
+            .insert(&PublishAuditWrite::from_ok(&request, &result))
+            .unwrap();
+        assert!(store
+            .unresolved_x_partial("XPOST-1", "TWEET-1")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .latest_x_success("XPOST-1", "TWEET-1")
+            .unwrap()
+            .is_none());
+        let recovered = PublishResult {
+            mode: PublishMode::Production,
+            ..result
+        };
+        let alternate = PublishRequest {
+            draft_id: Some("TWEET-1".into()),
+            ..request
+        };
+        store
+            .insert(&PublishAuditWrite::from_ok(&alternate, &recovered))
+            .unwrap();
+        assert!(store
+            .unresolved_x_partial("XPOST-1", "TWEET-1")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .latest_x_success("XPOST-1", "TWEET-1")
+                .unwrap()
+                .unwrap()
+                .detail,
+            "mock"
+        );
     }
 
     #[test]

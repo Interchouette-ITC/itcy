@@ -24,7 +24,9 @@ use crate::sources::linkedin_comment::{
     draft_comment_reply_parts, ensure_one_emoji, parse_linkedin_comment_url, reply_echoes_parent,
 };
 use crate::sources::tweet_thread::{fits_x_limit, x_weighted_len, X_CHAR_LIMIT};
-use crate::sources::x_reply::{draft_tweet_reply_parts, parse_x_reply_url};
+use crate::sources::x_reply::{
+    draft_tweet_reply_parts, parse_x_reply_url, validate_x_reply_with_disclosure,
+};
 use crate::sqlite::open_configured;
 use chrono::Local;
 use rusqlite::params;
@@ -278,6 +280,9 @@ fn save_open_reply(db_path: &Path, req: &SaveOpenReply<'_>) -> Result<(), String
         req.tokens_in,
         req.tokens_out,
     );
+    if req.meta.is_x() {
+        validate_x_reply_with_disclosure(req.reply, req.model, req.tokens_in, req.tokens_out)?;
+    }
     let row = stored_from_payload(DraftPayload {
         draft_id: req.id.to_string(),
         subject: req.subject.to_string(),
@@ -306,17 +311,25 @@ struct CreateSlackArgs<'a> {
 }
 
 fn format_create_slack(args: &CreateSlackArgs<'_>) -> String {
-    let reply = crate::sources::draft_footer::slack_paste_safe_reply_body(args.reply);
     let disclosure = crate::llm::disclosure::format_disclosure_parts(
         args.model,
         args.tokens_in,
         args.tokens_out,
     );
+    let reply = if args.surface == "x" {
+        x_reply_slack_body(args.reply, &disclosure)
+    } else {
+        crate::sources::draft_footer::slack_paste_safe_reply_body(args.reply)
+    };
+    let disclosure = if args.surface == "x" {
+        String::new()
+    } else {
+        format!("\n\n{disclosure}")
+    };
     format!(
         "Reply draft `{id}` ({surface}) saved (**open**).\n\n\
 Parent ({author}): {parent}\n\n\
-Reply:\n{reply}\n\n\
-{disclosure}\n\n\
+Reply:\n{reply}{disclosure}\n\n\
 :point_right: Next:\n\n\
 :pencil2: /rework {id} <instructions>\n\n\
 :white_check_mark: /accept {id}",
@@ -325,6 +338,11 @@ Reply:\n{reply}\n\n\
         author = args.author,
         parent = args.parent.trim(),
     )
+}
+
+pub(crate) fn x_reply_slack_body(reply: &str, disclosure: &str) -> String {
+    let text = crate::llm::sanitize_itcy_text(reply.trim());
+    crate::sources::draft_footer::fence_slack_plaintext(&format!("{text}\n\n{disclosure}"))
 }
 
 /// `/rework` on `CREPLY-` / `XREPLY-`.
@@ -352,6 +370,14 @@ pub async fn rework_reply_comment(
     let (reply, trace) = rewrite_reply(llm, &meta, prior.trim(), instructions.trim()).await?;
     let store = DraftStore::open(db_path).map_err(|e| e.to_string())?;
     let model = format!("reply-comment/rework | {}", trace.model_label());
+    if meta.is_x() {
+        validate_x_reply_with_disclosure(
+            &reply,
+            &model,
+            trace.prompt_tokens,
+            trace.completion_tokens,
+        )?;
+    }
     let mut row = stored_from_payload(DraftPayload {
         draft_id: stored.draft_id.clone(),
         subject: stored.subject.clone(),
@@ -372,13 +398,21 @@ pub async fn rework_reply_comment(
     row.fork_pr_url.clone_from(&stored.fork_pr_url);
     row.created_at.clone_from(&stored.created_at);
     store.upsert(&row).map_err(|e| e.to_string())?;
-    let reply = crate::sources::draft_footer::slack_paste_safe_reply_body(&reply);
     let disclosure =
         crate::llm::disclosure::format_disclosure_parts(&row.model, row.tokens_in, row.tokens_out);
+    let reply = if meta.is_x() {
+        x_reply_slack_body(&reply, &disclosure)
+    } else {
+        crate::sources::draft_footer::slack_paste_safe_reply_body(&reply)
+    };
+    let disclosure = if meta.is_x() {
+        String::new()
+    } else {
+        format!("\n\n{disclosure}")
+    };
     Ok(format!(
         "Reworked reply `{reply_id}` saved (**open**).\n\n\
-Reply:\n{reply}\n\n\
-{disclosure}\n\n\
+Reply:\n{reply}{disclosure}\n\n\
 :point_right: Next:\n\n\
 :pencil2: /rework {reply_id} <instructions>\n\n\
 :white_check_mark: /accept {reply_id}"
@@ -539,54 +573,53 @@ async fn rewrite_reply_llm(
     refresh: bool,
 ) -> Result<(String, crate::llm::client::CompletionTrace), String> {
     use crate::sources::draft_footer::body_copies_rework_ban;
-    let (system, user) = reply_rework_messages(meta, prior, instructions, banned, refresh);
-    let messages = [
-        LlmMessage::system(system.as_str()),
-        LlmMessage::user(user.clone()),
-    ];
-    // Draft route (same chef chain as writers), not Freeform short-reply chain.
-    let (resp, mut trace) = llm
-        .complete(TaskKind::Draft, &messages)
-        .await
-        .map_err(|e| format!("LLM failed: {e}"))?;
-    let mut reply = ensure_one_emoji(&sanitize_itcy_text(resp.message.content.trim()));
-    if !banned.is_empty() && body_copies_rework_ban(&reply, banned) {
-        let retry_user = format!(
-            "{user}\n\nRETRY: your previous draft still copied banned phrases. \
-Rewrite those parts only; do not paste them again."
+    let (system, mut user) = reply_rework_messages(meta, prior, instructions, banned, refresh);
+    if meta.is_x() {
+        user.push_str(
+            "\n\nKeep the reply concise: aim for at most 140 weighted characters. \
+An AI disclosure will be added separately and the whole post must fit 280 weighted characters.",
         );
-        let retry_messages = [
+    }
+    let mut feedback = String::new();
+    for _ in 0..3 {
+        let messages = [
             LlmMessage::system(system.as_str()),
-            LlmMessage::user(retry_user),
+            LlmMessage::user(format!("{user}{feedback}")),
         ];
-        let (resp2, trace2) = llm
-            .complete(TaskKind::Draft, &retry_messages)
+        let (resp, trace) = llm
+            .complete(TaskKind::Draft, &messages)
             .await
             .map_err(|e| format!("LLM failed: {e}"))?;
-        trace = trace2;
-        reply = ensure_one_emoji(&sanitize_itcy_text(resp2.message.content.trim()));
+        let raw = resp.message.content.trim();
+        if raw.is_empty() {
+            return Err("LLM returned an empty reply".into());
+        }
+        let reply = ensure_one_emoji(&sanitize_itcy_text(raw));
+        if !banned.is_empty() && body_copies_rework_ban(&reply, banned) {
+            feedback = "\n\nPrior draft copied banned phrases. Rewrite them.".into();
+            continue;
+        }
+        if reply_echoes_parent(&reply, reply_echo_target(meta)) {
+            feedback = "\n\nPrior draft paraphrased the parent. Write a distinct reply.".into();
+            continue;
+        }
+        if meta.is_x() {
+            let model = format!("reply-comment/rework | {}", trace.model_label());
+            if let Err(error) = validate_x_reply_with_disclosure(
+                &reply,
+                &model,
+                trace.prompt_tokens,
+                trace.completion_tokens,
+            ) {
+                feedback = format!("\n\n{error} Rewrite much shorter while following the operator's instructions. Output only the reply, not the disclosure.");
+                continue;
+            }
+        }
+        return Ok((reply, trace));
     }
-    if reply.trim().is_empty() {
-        return Err("LLM returned an empty reply".into());
-    }
-    if !banned.is_empty() && body_copies_rework_ban(&reply, banned) {
-        return Err("rework still copied the text you asked to reformulate; \
-quote the exact sentences and try /rework again"
-            .into());
-    }
-    let echo_target = reply_echo_target(meta);
-    if reply_echoes_parent(&reply, echo_target) {
-        return Err(
-            "rework still paraphrased the parent; give a concrete angle and /rework again".into(),
-        );
-    }
-    if meta.is_x() && !fits_x_limit(&reply) {
-        return Err(format!(
-            "LLM reply is {} weighted chars (X limit {X_CHAR_LIMIT})",
-            x_weighted_len(&reply)
-        ));
-    }
-    Ok((reply, trace))
+    Err(format!(
+        "Could not produce a valid reworked reply after three attempts. {feedback}"
+    ))
 }
 
 fn reply_echo_target(meta: &ReplyMeta) -> &str {
@@ -634,7 +667,16 @@ pub async fn accept_reply_comment(db_path: &Path, reply_id: &str) -> Result<Stri
     }
     let meta = ReplyMeta::parse(&stored.research_pack)?;
     let reply_text = if meta.is_x() {
-        crate::publish::tweet_text_for_api(&stored.body)
+        let text = crate::publish::tweet_text_for_api(&stored.body);
+        if text.trim().is_empty() {
+            return Err("empty reply body after chrome strip".into());
+        }
+        crate::llm::disclosure::ensure_stored_disclosure(
+            &text,
+            &stored.model,
+            stored.tokens_in,
+            stored.tokens_out,
+        )
     } else {
         // Comment body only - never ship the AI disclosure footer to LinkedIn.
         crate::llm::disclosure::strip_trailing_disclosures(&crate::publish::linkedin_text_for_api(
@@ -669,7 +711,7 @@ fn x_reply_publish_request(
         .ok_or_else(|| "X reply meta missing status_id".to_string())?;
     if !fits_x_limit(reply_text) {
         return Err(format!(
-            "reply is {} weighted chars (X limit {X_CHAR_LIMIT})",
+            "reply including AI disclosure is {} weighted chars (X limit {X_CHAR_LIMIT}); shorten the reply",
             x_weighted_len(reply_text)
         ));
     }
@@ -695,7 +737,7 @@ async fn ship_x_reply(
     let shipped = result
         .linkedin_url
         .unwrap_or_else(|| "(no public URL)".into());
-    let reply = crate::sources::draft_footer::slack_paste_safe_reply_body(reply_text);
+    let reply = crate::sources::draft_footer::fence_slack_plaintext(reply_text);
     Ok(format!(
         "Reply `{id}` shipped ({mode}) as X thread reply.\n\n\
 Parent ({author}): {parent}\n\
@@ -786,6 +828,83 @@ pub fn reply_next_hints(id: &str, row_status: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::client::{LlmClient, LlmError, LlmResponse, LlmToolDef, LlmUsage};
+    use crate::llm::router::{ChainCandidate, TaskChains};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+
+    struct SequenceWriter(Mutex<VecDeque<String>>, Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl LlmClient for SequenceWriter {
+        fn provider_id(&self) -> &'static str {
+            "fixture"
+        }
+        async fn chat(
+            &self,
+            messages: &[LlmMessage],
+            _: &str,
+            _: Option<&[LlmToolDef]>,
+        ) -> Result<LlmResponse, LlmError> {
+            self.1.lock().unwrap().push(messages[1].content.clone());
+            Ok(LlmResponse {
+                message: LlmMessage::assistant(
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected LLM call"),
+                ),
+                finish_reason: "stop".into(),
+                usage: Some(LlmUsage {
+                    prompt_tokens: 489,
+                    completion_tokens: 59,
+                }),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn x_rework_retries_with_disclosure_budget() {
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([
+                "Unrelated concrete thought. ".repeat(9),
+                "A fresh idea for builders. 🦉".into(),
+            ])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client.clone() as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Draft,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let meta = ReplyMeta {
+            surface: "x".into(),
+            url: "https://x.com/test/status/123".into(),
+            author: "Test".into(),
+            parent_body: "A completely different parent question.".into(),
+            target_body: String::new(),
+            activity_id: None,
+            comment_id: None,
+            status_id: Some("123".into()),
+        };
+        let (reply, trace) = rewrite_reply_llm(&router, &meta, "Prior reply", "", &[], true)
+            .await
+            .unwrap();
+        assert_eq!(reply, "A fresh idea for builders. 🦉");
+        assert!(client.1.lock().unwrap()[1].contains("including AI disclosure"));
+        assert!(validate_x_reply_with_disclosure(
+            &reply,
+            &format!("reply-comment/rework | {}", trace.model_label()),
+            trace.prompt_tokens,
+            trace.completion_tokens
+        )
+        .is_ok());
+    }
 
     #[test]
     fn format_create_slack_fences_reply_for_copy() {
@@ -811,6 +930,22 @@ mod tests {
             msg.contains("Written by AI - ITCy"),
             "Slack create must show disclosure: {msg}"
         );
+    }
+
+    #[test]
+    fn x_reply_slack_copy_includes_exact_disclosure_inside_fence() {
+        let msg = format_create_slack(&CreateSlackArgs {
+            id: "XREPLY-1",
+            surface: "x",
+            author: "Boardy",
+            parent: "parent",
+            reply: "Thanks! 🦉",
+            model: "ollama/llama3.1:8b",
+            tokens_in: 284,
+            tokens_out: 37,
+        });
+        assert!(msg.contains("Thanks! 🦉\n\nWritten by AI - ITCy - model ollama/llama3.1:8b - tokens in:284 out:37\n```"), "{msg}");
+        assert_eq!(msg.matches("Written by AI").count(), 1);
     }
 
     #[test]
@@ -853,6 +988,42 @@ mod tests {
             row.body
         );
         assert!(!row.body.contains("tokens in:0 out:0"));
+    }
+
+    #[test]
+    fn oversized_x_reply_is_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("runtime.db");
+        let meta = ReplyMeta {
+            surface: "x".into(),
+            url: "https://x.com/test/status/123".into(),
+            author: "Test".into(),
+            parent_body: "Parent".into(),
+            target_body: String::new(),
+            activity_id: None,
+            comment_id: None,
+            status_id: Some("123".into()),
+        };
+        let reply = "a".repeat(220);
+        let error = save_open_reply(
+            &db,
+            &SaveOpenReply {
+                id: "XREPLY-1",
+                subject: "test",
+                reply: &reply,
+                meta: &meta,
+                model: "reply-comment/x | ollama/qwen3.5:9b",
+                tokens_in: 489,
+                tokens_out: 59,
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("including AI disclosure"), "{error}");
+        assert!(DraftStore::open(&db)
+            .unwrap()
+            .get("XREPLY-1")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -21,19 +21,19 @@ weight = 10
 
 [[query]]
 q = "casper network"
-weight = 9
+weight = 5
 
 [[query]]
 q = "casper blockchain"
-weight = 8
+weight = 5
 
 [[query]]
 q = "casper x402"
-weight = 8
+weight = 2
 
 [[query]]
 q = "$CSPR"
-weight = 8
+weight = 5
 
 [[query]]
 q = "MCP rust"
@@ -53,7 +53,7 @@ weight = 8
 
 [[query]]
 q = "rust crate"
-weight = 8
+weight = 5
 
 [[query]]
 q = "rust github"
@@ -65,23 +65,23 @@ weight = 7
 
 [[query]]
 q = "rustlang release"
-weight = 8
+weight = 7
 
 [[query]]
 q = "@ratatui_rs"
-weight = 9
+weight = 6
 
 [[query]]
 q = "ratatui"
-weight = 9
+weight = 6
 
 [[query]]
 q = "rust FFI"
-weight = 6
+weight = 8
 
 [[query]]
 q = "rust async"
-weight = 6
+weight = 7
 
 [[query]]
 q = "wasm rust"
@@ -109,4 +109,16 @@ weight = 5
 
 [[query]]
 q = "x402 crypto"
+weight = 1
+
+[[query]]
+q = "letpos rust"
+weight = 7
+
+[[query]]
+q = "framework rust"
 weight = 6
+
+[[query]]
+q = "tauri rust"
+weight = 7

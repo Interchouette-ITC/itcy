@@ -56,6 +56,16 @@ export function profilePostButton(page) {
   ).first();
 }
 
+export function replyButton(page, parentId) {
+  const parent = page.locator("article").filter({
+    has: page.locator(`a[href$="/status/${parentId}"]`),
+  });
+  return page.locator(`a[href="/compose/post?in_reply_to=${parentId}"]:visible`)
+    .or(parent.locator('[data-testid="reply"]:visible'))
+    .or(parent.getByRole("button", { name: /(?:^|\b)(?:reply|répondre)\s*$/i }).filter({ visible: true }))
+    .first();
+}
+
 export function submitPostButton(scope) {
   return scope.locator(
     '[data-testid="tweetButton"]:visible, [data-testid="tweetButtonInline"]:visible'

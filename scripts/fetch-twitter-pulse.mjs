@@ -6,6 +6,7 @@
 // Search always adds lang:en so results stay English-biased.
 // Digest home: For you tab then Following tab (chronological follows), then searches (f=live).
 import { createRequire } from "node:module";
+import { digestSearchLimit } from "./twitter-digest-search.mjs";
 
 const requireFrom = process.env.PLAYWRIGHT_REQUIRE_FROM;
 if (!requireFrom) {
@@ -18,7 +19,6 @@ const mode = process.argv[2];
 const queries = process.argv.slice(3).filter((q) => q && q.trim());
 const cdpUrl = process.env.ITCY_TWITTER_CDP_URL || "http://127.0.0.1:9224";
 const TARGET_HITS = 20;
-const MAX_PER_SEARCH = 3;
 const MAX_SCROLLS = 12;
 
 function looksLoggedOut(url, html) {
@@ -277,7 +277,7 @@ async function scrapeSearches(page, searchQueries) {
     );
     await page.waitForTimeout(2000);
     assertLoggedIn(page, await page.content(), "search");
-    const batch = await collectWithScroll(page, "twitter", qRaw, MAX_PER_SEARCH);
+    const batch = await collectWithScroll(page, "twitter", qRaw, digestSearchLimit(mode, qRaw));
     for (const h of batch) {
       if (seenUrl.has(h.url)) continue;
       seenUrl.add(h.url);

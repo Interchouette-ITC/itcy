@@ -14,6 +14,20 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[test]
+fn titania_hashtags_and_link_cannot_pass_publication_gate() {
+    let body = "Tweet ID: TWEET-20261129-000274\n\n#AI #Chips #Titania\n\nhttps://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-\n\nLink: 1\n1. https://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-";
+    let error = itcy::publish::tweet_texts_for_api(body).unwrap_err();
+    assert!(error.to_string().contains("no commentary"), "{error}");
+    for text in [
+        "#AI #Chips #Titania https://example.com/a",
+        "@AxeleraAI 🦉 #AI",
+    ] {
+        assert!(itcy::publish::tweet_texts_for_api(text).is_err());
+    }
+    assert!(itcy::publish::tweet_texts_for_api("Titania is an inference chip. 🦉\n\n#AI").is_ok());
+}
+
+#[test]
 fn tweet_216_keeps_every_word_including_coffee() {
     assert!(
         itcy::publish::tweet_texts_for_api(OPENCRABS).is_err(),
@@ -98,15 +112,30 @@ async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit(
     use itcy::publish::{ship_x_post, PublishAuditStore, PublishMode, XPublishRequest};
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("audit.db");
-    for (body, parent) in [
-        ("a".repeat(281), None),
-        (aerate_tweet_commentary(OPENCRABS), Some("123".to_string())),
+    let footer = "Written by AI - ITCy - model ollama/qwen3.5:9b - tokens in:489 out:59";
+    for (body, parent, expected_error) in [
+        ("a".repeat(281), None, Some("cannot fit")),
+        (
+            format!("{}\n\n{footer}", aerate_tweet_commentary(OPENCRABS)),
+            Some("123".to_string()),
+            Some("single tweet body"),
+        ),
         (
             "Correct. 🦉\n\nNext paragraph.".to_string(),
             Some("123".to_string()),
+            Some("missing its AI model and token disclosure"),
+        ),
+        (
+            format!("{}.\n\n{footer}", "a".repeat(220)),
+            Some("123".to_string()),
+            Some("including AI disclosure"),
+        ),
+        (
+            format!("Correct. 🦉\n\nNext paragraph.\n\n{footer}"),
+            Some("123".to_string()),
+            None,
         ),
     ] {
-        let expected_success = body.starts_with("Correct.");
         let result = ship_x_post(
             &db,
             "playground",
@@ -120,19 +149,28 @@ async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit(
             Some(PublishMode::Playground),
         )
         .await;
-        assert_eq!(result.is_ok(), expected_success);
-        if !expected_success {
+        if let Some(expected_error) = expected_error {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected_error), "{error}");
             assert!(PublishAuditStore::open(&db)
                 .unwrap()
                 .latest_ok(Some("TWEET-contract"), None)
                 .unwrap()
                 .is_none());
+        } else {
+            let result = result.unwrap();
+            assert!(result.detail.contains("reply to"));
+            assert!(PublishAuditStore::open(&db)
+                .unwrap()
+                .latest_ok(Some("TWEET-contract"), None)
+                .unwrap()
+                .is_some());
         }
     }
 }
 
 #[tokio::test]
-async fn partial_thread_audit_allows_retry_to_reach_validation_before_network() {
+async fn partial_thread_audit_blocks_retry_before_validation_and_network() {
     use itcy::publish::{
         ship_x_post, PublishAuditStore, PublishAuditWrite, PublishError, PublishMode,
         PublishRequest, XPublishRequest,
@@ -141,9 +179,6 @@ async fn partial_thread_audit_allows_retry_to_reach_validation_before_network() 
     let db = dir.path().join("audit.db");
     let audit = PublishAuditStore::open(&db).unwrap();
     let body = "a".repeat(281);
-    let expected_error = itcy::publish::tweet_texts_for_api(&body)
-        .unwrap_err()
-        .to_string();
     let err = PublishError::Other(
         "partial X thread: root=123 url=https://x.com/Interchouette/status/123; reply failed"
             .into(),
@@ -172,7 +207,12 @@ async fn partial_thread_audit_allows_retry_to_reach_validation_before_network() 
         Some(PublishMode::Production),
     )
     .await;
-    assert_eq!(result.unwrap_err().to_string(), expected_error);
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains("refusing to repost an unresolved partial X thread"),
+        "{error}"
+    );
+    assert!(error.contains("root=123"), "{error}");
     assert!(audit
         .latest_ok(Some("XPOST-contract"), None)
         .unwrap()

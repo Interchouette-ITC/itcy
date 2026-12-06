@@ -1057,7 +1057,7 @@ fn skip_host_or_url(hay: &str, start: usize, end: usize) -> bool {
     }
     let before = hay.get(..start).and_then(|s| s.chars().next_back());
     let after = hay.get(end..).and_then(|s| s.chars().next());
-    matches!(before, Some('.' | '/' | ':' | '@')) || matches!(after, Some('.' | '/'))
+    matches!(before, Some('.' | '/' | ':' | '@' | '#')) || matches!(after, Some('.' | '/'))
 }
 
 fn inside_url(hay: &str, idx: usize) -> bool {
@@ -1299,6 +1299,27 @@ mod tests {
         assert_eq!(
             missing, "DX that sticks.",
             "X must not invent a leading @handle when the name is absent"
+        );
+    }
+
+    #[test]
+    fn x_handle_injection_skips_hashtags_and_tags_prose() {
+        let mut idx = HandlesIndex::default();
+        idx.upsert_entry(HandleEntry {
+            name: "opencode".into(),
+            linkedin: String::new(),
+            x: "@opencode".into(),
+            linkedin_url: String::new(),
+            x_url: "https://x.com/opencode".into(),
+        });
+        let pack = "handles: x=@opencode\n";
+        assert_eq!(
+            ensure_x_handle_from_pack("#opencode", pack, &idx),
+            "#opencode"
+        );
+        assert_eq!(
+            ensure_x_handle_from_pack("#opencode and opencode ship.", pack, &idx),
+            "#opencode and @opencode ship."
         );
     }
 

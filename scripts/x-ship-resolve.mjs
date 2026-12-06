@@ -116,7 +116,9 @@ function ownStatusFromHrefs(hrefs) {
 }
 
 export function postedTextMatches(got, wanted) {
-  const prose = (text) => normalizeShipText(String(text || "").replace(/https?:\/\/\S+/g, ""));
+  const prose = (text) => normalizeShipText(String(text || "").replace(/https?:\/\/\S+/g, ""))
+    .replace(/(^|[^A-Za-z0-9_@])@([A-Za-z0-9_]{1,15})\b/g,
+      (_, prefix, handle) => `${prefix}@${handle.toLowerCase()}`);
   return prose(wanted).length > 0 && prose(got) === prose(wanted);
 }
 

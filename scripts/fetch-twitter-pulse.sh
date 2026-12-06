@@ -176,7 +176,7 @@ if [[ "${HEADLESS}" == "1" ]]; then
 fi
 
 nohup "${BROWSER_BIN}" "${BRAVE_ARGS[@]}" \
-  >/tmp/itcy-twitter-brave-$$.log 2>&1 &
+  >/tmp/itcy-twitter-brave-$$.log 2>&1 9>&- &
 BRAVE_PID=$!
 
 ready=0

@@ -47,6 +47,7 @@ const RECENT_ITEM_KEYS: &str = include_str!(concat!(
 
 const MAX_SITE_ITEMS: usize = 20;
 const MAX_TWITTER_ITEMS: usize = 20;
+const MAX_RUST_ITEMS: usize = 20;
 const MAX_FOR_YOU_ITEMS: usize = 20;
 const MAX_FOLLOWING_ITEMS: usize = 20;
 const MAX_ITC_ITEMS: usize = 10;
@@ -358,7 +359,7 @@ pub fn with_item_grey_bars(items: &[String]) -> Vec<String> {
 }
 
 fn is_x_lane(lane: &str) -> bool {
-    lane == "twitter" || lane == "following" || lane == "for_you"
+    lane == "twitter" || lane == "rust" || lane == "following" || lane == "for_you"
 }
 
 fn is_home_lane(lane: &str) -> bool {
@@ -453,12 +454,14 @@ fn title_case(s: &str) -> String {
     out
 }
 
-/// Slack channel layout: overview, then press, dual home, Twitter search, Interchouette.
+/// Slack channel layout: overview, press, Rust, dual home, Twitter search, Interchouette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestSlackPost {
     pub overview: String,
     pub press_title: String,
     pub press_items: Vec<String>,
+    pub rust_title: String,
+    pub rust_items: Vec<String>,
     pub for_you_title: String,
     pub for_you_items: Vec<String>,
     pub following_title: String,
@@ -469,7 +472,7 @@ pub struct DigestSlackPost {
     pub itc_items: Vec<String>,
 }
 
-/// Build the Slack layout for a digest (five content threads after overview).
+/// Build the Slack layout for a digest (six content threads after overview).
 #[must_use]
 pub fn digest_slack_post(rec: &DigestRecord) -> DigestSlackPost {
     let press: Vec<&DigestItem> = rec
@@ -478,6 +481,7 @@ pub fn digest_slack_post(rec: &DigestRecord) -> DigestSlackPost {
         .filter(|i| !is_x_lane(&i.lane) && !is_itc_lane(&i.lane))
         .collect();
     let for_you: Vec<&DigestItem> = rec.items.iter().filter(|i| i.lane == "for_you").collect();
+    let rust: Vec<&DigestItem> = rec.items.iter().filter(|i| i.lane == "rust").collect();
     let following: Vec<&DigestItem> = rec.items.iter().filter(|i| i.lane == "following").collect();
     let tweets: Vec<&DigestItem> = rec.items.iter().filter(|i| i.lane == "twitter").collect();
     let itc: Vec<&DigestItem> = rec.items.iter().filter(|i| is_itc_lane(&i.lane)).collect();
@@ -485,6 +489,11 @@ pub fn digest_slack_post(rec: &DigestRecord) -> DigestSlackPost {
         overview: format_digest_overview(rec),
         press_title: format!("```\nPRESS {n}\n```", n = press.len()),
         press_items: press
+            .into_iter()
+            .map(|it| format_digest_item(it, &rec.digest_id))
+            .collect(),
+        rust_title: format!("```\nRUST {n}\n```", n = rust.len()),
+        rust_items: rust
             .into_iter()
             .map(|it| format_digest_item(it, &rec.digest_id))
             .collect(),
@@ -520,6 +529,10 @@ pub fn digest_slack_messages(rec: &DigestRecord) -> Vec<String> {
     if !post.press_items.is_empty() {
         out.push(post.press_title);
         out.extend(with_item_grey_bars(&post.press_items));
+    }
+    if !post.rust_items.is_empty() {
+        out.push(post.rust_title);
+        out.extend(with_item_grey_bars(&post.rust_items));
     }
     if !post.for_you_items.is_empty() {
         out.push(post.for_you_title);
@@ -665,7 +678,13 @@ pub async fn build_daily_digest(db_path: &Path) -> Result<DigestRecord, DigestEr
     candidates.extend(collect_twitter_candidates().await);
     candidates.extend(collect_itc_lane_candidates().await);
 
-    candidates.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.title.cmp(&b.title)));
+    classify_rust_search_candidates(&mut candidates);
+    candidates.sort_by(|a, b| {
+        (b.lane == "rust")
+            .cmp(&(a.lane == "rust"))
+            .then_with(|| b.weight.cmp(&a.weight))
+            .then_with(|| a.title.cmp(&b.title))
+    });
     dedupe_twitter_near_body(&mut candidates);
     dedupe_twitter_search_authors(&mut candidates);
     dedupe_candidates(&mut candidates);
@@ -678,6 +697,7 @@ pub async fn build_daily_digest(db_path: &Path) -> Result<DigestRecord, DigestEr
 
     let lanes = partition_lanes(candidates);
     let press_pool = fair_press_by_host(lanes.live, PRESS_POOL, MAX_PER_HUB);
+    let rust = fair_tweets_by_query(lanes.rust, MAX_RUST_ITEMS, MAX_PER_SEARCH_QUERY);
     let mut for_you = lanes.for_you;
     let mut following = lanes.following;
     let tweets = fair_tweets_by_query(lanes.tweets, MAX_TWITTER_ITEMS, MAX_PER_SEARCH_QUERY);
@@ -695,11 +715,13 @@ pub async fn build_daily_digest(db_path: &Path) -> Result<DigestRecord, DigestEr
     drop_listing_press_items(&mut press_items);
     press_items.truncate(MAX_SITE_ITEMS);
     warn_short_lane("press", press_items.len(), MAX_SITE_ITEMS);
+    warn_short_lane("rust", rust.len(), MAX_RUST_ITEMS);
     warn_short_lane("for_you", for_you.len(), MAX_FOR_YOU_ITEMS);
     warn_short_lane("following", following.len(), MAX_FOLLOWING_ITEMS);
     warn_short_lane("twitter", tweets.len(), MAX_TWITTER_ITEMS);
     info!(
         press = press_items.len(),
+        rust = rust.len(),
         for_you = for_you.len(),
         following = following.len(),
         twitter = tweets.len(),
@@ -708,8 +730,9 @@ pub async fn build_daily_digest(db_path: &Path) -> Result<DigestRecord, DigestEr
     );
 
     let mut items = press_items;
-    for c in for_you
+    for c in rust
         .into_iter()
+        .chain(for_you)
         .chain(following)
         .chain(tweets)
         .chain(itc)
@@ -743,6 +766,7 @@ fn candidate_to_item(i: usize, c: Candidate) -> DigestItem {
 
 struct LaneBuckets {
     live: Vec<Candidate>,
+    rust: Vec<Candidate>,
     for_you: Vec<Candidate>,
     following: Vec<Candidate>,
     tweets: Vec<Candidate>,
@@ -751,6 +775,7 @@ struct LaneBuckets {
 
 fn partition_lanes(candidates: Vec<Candidate>) -> LaneBuckets {
     let mut live = Vec::new();
+    let mut rust = Vec::new();
     let mut for_you = Vec::new();
     let mut following = Vec::new();
     let mut tweets = Vec::new();
@@ -766,12 +791,14 @@ fn partition_lanes(candidates: Vec<Candidate>) -> LaneBuckets {
             "for_you" => for_you.push(c),
             "following" => following.push(c),
             "twitter" => tweets.push(c),
+            "rust" => rust.push(c),
             "itc_draft" | "itc_tweet" => itc.push(c),
             _ => live.push(c),
         }
     }
     LaneBuckets {
         live,
+        rust,
         for_you,
         following,
         tweets,
@@ -1574,6 +1601,7 @@ fn weight_for_hit(query: &str, map: &std::collections::HashMap<String, i32>) -> 
 fn take_lane_mix(candidates: Vec<Candidate>) -> Vec<Candidate> {
     let lanes = partition_lanes(candidates);
     let mut press = fair_press_by_host(lanes.live, MAX_SITE_ITEMS, MAX_PER_HUB);
+    let rust = fair_tweets_by_query(lanes.rust, MAX_RUST_ITEMS, MAX_PER_SEARCH_QUERY);
     let mut for_you = lanes.for_you;
     let mut following = lanes.following;
     let tweets = fair_tweets_by_query(lanes.tweets, MAX_TWITTER_ITEMS, MAX_PER_SEARCH_QUERY);
@@ -1581,6 +1609,7 @@ fn take_lane_mix(candidates: Vec<Candidate>) -> Vec<Candidate> {
     for_you.truncate(MAX_FOR_YOU_ITEMS);
     following.truncate(MAX_FOLLOWING_ITEMS);
     itc.truncate(MAX_ITC_ITEMS);
+    press.extend(rust);
     press.extend(for_you);
     press.extend(following);
     press.extend(tweets);
@@ -1753,6 +1782,90 @@ fn hit_to_candidate(h: TwitterHit, weight: i32) -> Candidate {
     }
 }
 
+/// Classify search results from their content, not the query that returned them.
+fn classify_rust_search_candidates(items: &mut [Candidate]) {
+    for candidate in items {
+        if candidate.lane == "twitter" && is_rust_research(&candidate.title, &candidate.detail) {
+            candidate.lane = "rust".into();
+        }
+    }
+}
+
+fn is_rust_research(title: &str, detail: &str) -> bool {
+    let text = format!("{title} {detail}").to_ascii_lowercase();
+    let words: HashSet<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ["rustlang", "rustc", "ratatui"]
+        .iter()
+        .any(|word| words.contains(word))
+        || text.contains("crates.io")
+        || text.contains("cargo.toml")
+    {
+        return true;
+    }
+    let development_terms = [
+        "async",
+        "runtime",
+        "framework",
+        "library",
+        "server",
+        "web",
+        "app",
+        "desktop",
+        "code",
+        "crate",
+        "crates",
+        "programming",
+        "developer",
+        "release",
+    ];
+    if ["tokio", "axum", "tauri"]
+        .iter()
+        .any(|word| words.contains(word))
+        && development_terms.iter().any(|word| words.contains(word))
+    {
+        return true;
+    }
+    words.contains("rust")
+        && [
+            "programming",
+            "language",
+            "code",
+            "coding",
+            "crate",
+            "crates",
+            "cargo",
+            "compiler",
+            "developer",
+            "developers",
+            "framework",
+            "library",
+            "libraries",
+            "tooling",
+            "async",
+            "tokio",
+            "axum",
+            "tauri",
+            "wasm",
+            "ffi",
+            "rewrite",
+            "source",
+            "ecosystem",
+            "ownership",
+            "borrow",
+            "lifetimes",
+            "cli",
+            "bindings",
+        ]
+        .iter()
+        .any(|word| words.contains(word))
+        || text.contains("written in rust")
+        || text.contains("built in rust")
+        || text.contains("built with rust")
+}
+
 fn tweet_text_from_hit(h: &TwitterHit) -> String {
     let d = h.detail.trim();
     if !d.is_empty() && !is_twitter_lane_hint(d) {
@@ -1801,17 +1914,17 @@ fn tweet_body_fingerprint(detail: &str) -> String {
     clean
 }
 
-/// Keep at most [`MAX_SEARCH_PER_AUTHOR`] search-lane hits per handle (not following).
+/// Keep at most [`MAX_SEARCH_PER_AUTHOR`] hits per author in each search lane.
 fn dedupe_twitter_search_authors(items: &mut Vec<Candidate>) {
-    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut counts = std::collections::HashMap::<(String, String), usize>::new();
     items.retain(|c| {
-        if c.lane != "twitter" {
+        if c.lane != "twitter" && c.lane != "rust" {
             return true;
         }
         let Some(k) = twitter_author_key(c) else {
             return true;
         };
-        let n = counts.entry(k).or_insert(0);
+        let n = counts.entry((c.lane.clone(), k)).or_insert(0);
         if *n >= MAX_SEARCH_PER_AUTHOR {
             return false;
         }
@@ -2639,6 +2752,154 @@ mod tests {
             detail: String::new(),
             query: String::new(),
         }
+    }
+
+    #[test]
+    fn rust_lane_classifies_actual_search_content_not_query_or_home_feed() {
+        assert!(is_rust_research("New Tokio async runtime release", ""));
+        assert!(is_rust_research("Axum web framework update", ""));
+        assert!(!is_rust_research("Tokio travel guide", ""));
+        assert!(!is_rust_research("Rust game base building guide", ""));
+        let mut items = vec![
+            cand(
+                "Ada @ada · Built a Rust async library",
+                "https://x.com/ada/status/1",
+                "twitter",
+                9,
+            ),
+            cand(
+                "Bea @bea · Ratatui terminal widgets",
+                "https://x.com/bea/status/2",
+                "twitter",
+                8,
+            ),
+            cand(
+                "Cat @cat · Rust game base building guide",
+                "https://x.com/cat/status/3",
+                "twitter",
+                9,
+            ),
+            cand(
+                "Dan @dan · AI benchmark",
+                "https://x.com/dan/status/4",
+                "twitter",
+                8,
+            ),
+            cand(
+                "Eve @eve · Rust programming language",
+                "https://x.com/eve/status/5",
+                "following",
+                8,
+            ),
+        ];
+        items[2].query = "#rust".into();
+        items[3].query = "rust async".into();
+        classify_rust_search_candidates(&mut items);
+        assert_eq!(
+            items.iter().map(|c| c.lane.as_str()).collect::<Vec<_>>(),
+            vec!["rust", "rust", "twitter", "twitter", "following"]
+        );
+    }
+
+    #[test]
+    fn rust_search_has_independent_capacity_and_author_limit() {
+        let mut items = Vec::new();
+        for i in 0..25 {
+            let mut rust = cand(
+                &format!("Rust library {i}"),
+                &format!("https://x.com/rust{i}/status/{i}"),
+                "twitter",
+                9,
+            );
+            rust.query = format!("rust query {}", i % 4);
+            items.push(rust);
+            items.push(cand(
+                &format!("AI article {i}"),
+                &format!("https://x.com/ai{i}/status/{i}"),
+                "twitter",
+                8,
+            ));
+        }
+        classify_rust_search_candidates(&mut items);
+        dedupe_twitter_search_authors(&mut items);
+        let mixed = take_lane_mix(items);
+        assert_eq!(
+            mixed.iter().filter(|c| c.lane == "rust").count(),
+            MAX_RUST_ITEMS
+        );
+        assert_eq!(
+            mixed.iter().filter(|c| c.lane == "twitter").count(),
+            MAX_TWITTER_ITEMS
+        );
+
+        let mut same_author = vec![
+            cand("Rust code one", "https://x.com/ada/status/1", "rust", 9),
+            cand("Rust code two", "https://x.com/ada/status/2", "rust", 9),
+            cand("Rust code three", "https://x.com/ada/status/3", "rust", 9),
+            cand("Other one", "https://x.com/ada/status/4", "twitter", 9),
+            cand("Other two", "https://x.com/ada/status/5", "twitter", 9),
+        ];
+        dedupe_twitter_search_authors(&mut same_author);
+        assert_eq!(same_author.iter().filter(|c| c.lane == "rust").count(), 2);
+        assert_eq!(
+            same_author.iter().filter(|c| c.lane == "twitter").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn saved_rust_lane_displays_after_press_with_propose_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mut press = candidate_to_item(
+            0,
+            cand(
+                "Press article",
+                "https://example.com/article",
+                "live_site",
+                8,
+            ),
+        );
+        press.detail = "An article about software tools and their impact on developers.".into();
+        let mut rust = candidate_to_item(
+            1,
+            cand(
+                "Ada @ada · Rust async",
+                "https://x.com/ada/status/1",
+                "rust",
+                9,
+            ),
+        );
+        rust.detail = "Rust async library for network services.".into();
+        let twitter = candidate_to_item(
+            2,
+            cand("Bea @bea · AI", "https://x.com/bea/status/2", "twitter", 8),
+        );
+        insert_digest(&path, "DIGEST-20990101-000001", &[press, rust, twitter]).unwrap();
+        let rec = get_digest(&path, "DIGEST-20990101-000001")
+            .unwrap()
+            .unwrap();
+        let post = digest_slack_post(&rec);
+        assert_eq!(post.rust_title, "```\nRUST 1\n```");
+        assert_eq!(post.press_items.len(), 1);
+        assert_eq!(post.twitter_items.len(), 1);
+        assert!(post.rust_items[0].contains("Rust async library"));
+        assert!(post.rust_items[0].contains("/propose_tweet DIGEST-20990101-000001, 2"));
+        assert_eq!(pick_items(&rec, &[2]).unwrap()[0].lane, "rust");
+        let messages = digest_slack_messages(&rec);
+        let press = messages
+            .iter()
+            .position(|m| m == "```\nPRESS 1\n```")
+            .unwrap();
+        let rust = messages
+            .iter()
+            .position(|m| m == "```\nRUST 1\n```")
+            .unwrap();
+        let twitter = messages
+            .iter()
+            .position(|m| m == "```\nTWITTER 1\n```")
+            .unwrap();
+        assert!(press < rust && rust < twitter);
     }
 
     #[test]
