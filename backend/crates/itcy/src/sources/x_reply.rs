@@ -275,7 +275,7 @@ struct StatusFetchJson {
     detail: Option<String>,
 }
 
-async fn generate_reply(
+pub(super) async fn generate_reply(
     llm: &Arc<FailoverRouter>,
     ctx: &XReplyContext,
 ) -> Result<(String, crate::llm::client::CompletionTrace), String> {
@@ -285,9 +285,13 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
         tweet_reply_user_message(&ctx.author, &ctx.tweet_body)
     );
     let mut feedback = String::new();
-    for _ in 0..3 {
+    for attempt in 1..=3 {
         let (reply, trace) = complete_x_reply(llm, &format!("{user}{feedback}")).await?;
         if reply_echoes_parent(&reply, &ctx.tweet_body) {
+            info!(
+                attempt,
+                "x_reply: draft rejected because it echoes the parent"
+            );
             feedback = "\n\nPrior draft paraphrased the parent. Write a distinct reply.".into();
             continue;
         }
@@ -300,7 +304,8 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
         ) {
             Ok(()) => return Ok((reply, trace)),
             Err(error) => {
-                feedback = format!("\n\n{error} Rewrite much shorter, preserving the main point. Output only the reply, not the disclosure.");
+                info!(attempt, reason = %error, "x_reply: draft rejected");
+                feedback = format!("\n\n{error} Correct the reply while preserving the main point. Output only the reply, not the disclosure.");
             }
         }
     }
@@ -318,14 +323,18 @@ pub(crate) fn validate_x_reply_with_disclosure(
     let full =
         crate::llm::disclosure::ensure_stored_disclosure(reply, model, tokens_in, tokens_out);
     let weighted = x_weighted_len(&full);
-    if weighted <= X_CHAR_LIMIT {
-        return Ok(());
+    if weighted > X_CHAR_LIMIT {
+        let footer = crate::llm::disclosure::format_disclosure_parts(model, tokens_in, tokens_out);
+        let budget = X_CHAR_LIMIT.saturating_sub(x_weighted_len(&format!("\n\n{footer}")));
+        return Err(format!(
+            "Reply including AI disclosure is {weighted} weighted characters (X limit {X_CHAR_LIMIT}); reply text must be at most {budget} weighted characters."
+        ));
     }
-    let footer = crate::llm::disclosure::format_disclosure_parts(model, tokens_in, tokens_out);
-    let budget = X_CHAR_LIMIT.saturating_sub(x_weighted_len(&format!("\n\n{footer}")));
-    Err(format!(
-        "Reply including AI disclosure is {weighted} weighted characters (X limit {X_CHAR_LIMIT}); reply text must be at most {budget} weighted characters."
-    ))
+    crate::publish::validate_x_reply_payload(&full).map_err(|error| error.to_string())
+}
+
+pub(crate) fn normalize_x_reply(reply: &str) -> String {
+    crate::llm::prose::normalize_publication_prose(reply)
 }
 
 async fn complete_x_reply(
@@ -344,7 +353,7 @@ async fn complete_x_reply(
     if raw.is_empty() {
         return Err("LLM returned an empty reply".into());
     }
-    let reply = ensure_one_emoji(&sanitize_itcy_text(raw));
+    let reply = normalize_x_reply(&ensure_one_emoji(&sanitize_itcy_text(raw)));
     Ok((reply, trace))
 }
 
@@ -543,6 +552,68 @@ mod tests {
             trace.completion_tokens
         )
         .is_ok());
+    }
+
+    #[tokio::test]
+    async fn draft_normalizes_reported_reply_before_publication_validation() {
+        let reported = "J'adore qu'on demande ça, mais mon automatisation a besoin d'un humain pour ne pas s'y mettre lui-même 🦉";
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([reported.into()])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Freeform,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let (reply, trace) = generate_reply(
+            &router,
+            &XReplyContext {
+                author: "Someone".into(),
+                tweet_body: "A different question.".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, reported.replace(" 🦉", ". 🦉"));
+        let model = format!("reply-comment/x | {}", trace.model_label());
+        assert!(validate_x_reply_with_disclosure(reported, &model, 489, 59).is_ok());
+        assert!(validate_x_reply_with_disclosure(&reply, &model, 489, 59).is_ok());
+    }
+
+    #[tokio::test]
+    async fn draft_retries_other_publishing_gate_failures() {
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([
+                "A thought about #@rust. 🦉".into(),
+                "A thought about Rust. 🦉".into(),
+            ])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client.clone() as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Freeform,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let (reply, _) = generate_reply(
+            &router,
+            &XReplyContext {
+                author: "Someone".into(),
+                tweet_body: "A different question.".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, "A thought about Rust. 🦉");
+        assert!(client.1.lock().unwrap()[1].contains("malformed #@ hashtag"));
     }
 
     #[test]

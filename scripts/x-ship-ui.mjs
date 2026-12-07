@@ -25,9 +25,12 @@ export async function composerText(box) {
 export async function scanProfileTimeline(page) {
   return page.evaluate(() => {
     const toast = document.querySelector('[data-testid="toast"] a[href*="/status/"]');
-    const articles = [...document.querySelectorAll("article")].map((art) => {
+    const articles = [...document.querySelectorAll("article")]
+      .filter((art) => !art.parentElement?.closest("article"))
+      .map((art) => {
       const raw = (art.innerText || "").replace(/\s+/g, " ").trim();
-      const body = art.querySelector('[data-testid="tweetText"], div[dir="auto"][lang]');
+      const body = [...art.querySelectorAll('[data-testid="tweetText"], div[dir="auto"][lang]')]
+        .find((element) => element.closest("article") === art);
       let text = "";
       if (body) {
         const copy = body.cloneNode(true);
@@ -37,8 +40,11 @@ export async function scanProfileTimeline(page) {
         text = copy.textContent || "";
       }
       const statusHrefs = [...art.querySelectorAll('a[href*="/status/"]')]
+        .filter((a) => a.closest("article") === art)
         .map((a) => a.getAttribute("href"))
-        .filter((href) => /^\/(?:i|[A-Za-z0-9_]+)\/status\/\d+$/.test(href));
+        .filter((href) => /^\/(?:i|[A-Za-z0-9_]+)\/status\/\d+(?:\/history)?$/.test(href))
+        .sort((a, b) => Number(b.endsWith("/history")) - Number(a.endsWith("/history")))
+        .map((href) => href.replace(/\/history$/, ""));
       return {
         pinned: /pinned|épinglé/i.test(raw.slice(0, 96)),
         statusHrefs,
@@ -57,12 +63,13 @@ export function profilePostButton(page) {
 }
 
 export function replyButton(page, parentId) {
-  const parent = page.locator("article").filter({
-    has: page.locator(`a[href$="/status/${parentId}"]`),
-  });
+  const parent = page
+    .locator(`a[href$="/status/${parentId}"], a[href$="/status/${parentId}/history"]`)
+    .locator("xpath=ancestor::article[1]");
+  const ownDescendants = parent.locator(":scope :not(:scope article *)");
   return page.locator(`a[href="/compose/post?in_reply_to=${parentId}"]:visible`)
-    .or(parent.locator('[data-testid="reply"]:visible'))
-    .or(parent.getByRole("button", { name: /(?:^|\b)(?:reply|répondre)\s*$/i }).filter({ visible: true }))
+    .or(parent.locator('[data-testid="reply"]:visible').and(ownDescendants))
+    .or(parent.getByRole("button", { name: /(?:^|\b)(?:reply|répondre)\s*$/i }).filter({ visible: true }).and(ownDescendants))
     .first();
 }
 

@@ -125,9 +125,11 @@ export function postedTextMatches(got, wanted) {
 export function replyHasParent(scan, replyId, parentId) {
   let preceding = null;
   for (const article of scan.articles || []) {
-    const status = ownStatusFromHrefs(article.statusHrefs);
+    const status = (article.statusHrefs || []).map(statusFromHref).find(Boolean);
     if (!status) continue;
-    if (status.id === replyId) return preceding === parentId;
+    if (status.id === replyId && status.handle === "interchouette") {
+      return preceding === parentId;
+    }
     preceding = status.id;
   }
   return false;

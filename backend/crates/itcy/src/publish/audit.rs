@@ -250,6 +250,32 @@ impl PublishAuditStore {
             .map_err(PublishAuditError::Open)
     }
 
+    /// Returns an unresolved production reply submission that may have posted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishAuditError::Open`] on `SQLite` failure.
+    pub fn unresolved_x_reply(&self, reply_id: &str) -> Result<Option<String>, PublishAuditError> {
+        self.conn
+            .query_row(
+                "SELECT error FROM publish_audit
+                 WHERE draft_id = ?1 AND mode = 'production' AND status = 'error'
+                   AND (error LIKE '%X reply submission outcome unknown%'
+                        OR error LIKE '%reply posted but could not resolve status%'
+                        OR error LIKE '%reply % could not be confirmed under parent%'
+                        OR error LIKE '%partial X thread: root=unresolved%')
+                   AND id > COALESCE((
+                     SELECT MAX(id) FROM publish_audit
+                     WHERE draft_id = ?1 AND mode = 'production' AND status = 'ok'
+                   ), 0)
+                 ORDER BY id DESC LIMIT 1",
+                params![reply_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(PublishAuditError::Open)
+    }
+
     /// Returns the latest successful production X ship for either artefact ID.
     ///
     /// # Errors

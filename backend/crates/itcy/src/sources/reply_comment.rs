@@ -25,7 +25,7 @@ use crate::sources::linkedin_comment::{
 };
 use crate::sources::tweet_thread::{fits_x_limit, x_weighted_len, X_CHAR_LIMIT};
 use crate::sources::x_reply::{
-    draft_tweet_reply_parts, parse_x_reply_url, validate_x_reply_with_disclosure,
+    draft_tweet_reply_parts, normalize_x_reply, parse_x_reply_url, validate_x_reply_with_disclosure,
 };
 use crate::sqlite::open_configured;
 use chrono::Local;
@@ -226,6 +226,16 @@ async fn create_x_reply(
     url: &str,
 ) -> Result<String, String> {
     let (target, ctx, reply, trace) = draft_tweet_reply_parts(llm, url).await?;
+    save_x_reply_parts(db_path, target, &ctx, &reply, &trace)
+}
+
+fn save_x_reply_parts(
+    db_path: &Path,
+    target: crate::sources::x_reply::XReplyTarget,
+    ctx: &crate::sources::x_reply::XReplyContext,
+    reply: &str,
+    trace: &crate::llm::client::CompletionTrace,
+) -> Result<String, String> {
     let id = next_reply_id(db_path, "XREPLY")?;
     let meta = ReplyMeta {
         surface: "x".into(),
@@ -243,7 +253,7 @@ async fn create_x_reply(
         &SaveOpenReply {
             id: &id,
             subject: &format!("X status by {}", ctx.author),
-            reply: &reply,
+            reply,
             meta: &meta,
             model: &model,
             tokens_in: trace.prompt_tokens,
@@ -255,7 +265,7 @@ async fn create_x_reply(
         surface: "x",
         author: &ctx.author,
         parent: &ctx.tweet_body,
-        reply: &reply,
+        reply,
         model: &model,
         tokens_in: trace.prompt_tokens,
         tokens_out: trace.completion_tokens,
@@ -464,6 +474,9 @@ fn apply_replacement_reply(
     }
     reply = collapse_reply_ws(&reply);
     reply = ensure_one_emoji(&reply);
+    if meta.is_x() {
+        reply = normalize_x_reply(&reply);
+    }
     if reply.trim().is_empty() {
         return Err("replacement draft emptied after scrub".into());
     }
@@ -595,6 +608,11 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
             return Err("LLM returned an empty reply".into());
         }
         let reply = ensure_one_emoji(&sanitize_itcy_text(raw));
+        let reply = if meta.is_x() {
+            normalize_x_reply(&reply)
+        } else {
+            reply
+        };
         if !banned.is_empty() && body_copies_rework_ban(&reply, banned) {
             feedback = "\n\nPrior draft copied banned phrases. Rewrite them.".into();
             continue;
@@ -611,7 +629,7 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
                 trace.prompt_tokens,
                 trace.completion_tokens,
             ) {
-                feedback = format!("\n\n{error} Rewrite much shorter while following the operator's instructions. Output only the reply, not the disclosure.");
+                feedback = format!("\n\n{error} Correct the reply while following the operator's instructions. Output only the reply, not the disclosure.");
                 continue;
             }
         }
@@ -667,16 +685,18 @@ pub async fn accept_reply_comment(db_path: &Path, reply_id: &str) -> Result<Stri
     }
     let meta = ReplyMeta::parse(&stored.research_pack)?;
     let reply_text = if meta.is_x() {
-        let text = crate::publish::tweet_text_for_api(&stored.body);
-        if text.trim().is_empty() {
+        let text = crate::llm::disclosure::strip_trailing_disclosures(&stored.body).trim();
+        if text.is_empty() {
             return Err("empty reply body after chrome strip".into());
         }
-        crate::llm::disclosure::ensure_stored_disclosure(
-            &text,
+        let full = crate::llm::disclosure::ensure_stored_disclosure(
+            text,
             &stored.model,
             stored.tokens_in,
             stored.tokens_out,
-        )
+        );
+        crate::publish::validate_x_reply_payload(&full).map_err(|error| error.to_string())?;
+        full
     } else {
         // Comment body only - never ship the AI disclosure footer to LinkedIn.
         crate::llm::disclosure::strip_trailing_disclosures(&crate::publish::linkedin_text_for_api(
@@ -904,6 +924,157 @@ mod tests {
             trace.completion_tokens
         )
         .is_ok());
+    }
+
+    #[tokio::test]
+    async fn generated_x_reply_survives_preview_storage_and_playground_publish() {
+        let generated = "Les outils changent le travail.\nLes personnes comptent aussi. 🦉";
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([generated.into()])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Freeform,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let target =
+            parse_x_reply_url("https://x.com/FuturLucide/status/2129488823453168114").unwrap();
+        let ctx = crate::sources::x_reply::XReplyContext {
+            author: "Futur Lucide (@FuturLucide)".into(),
+            tweet_body: "A distinct longer parent post about the future of work.".into(),
+        };
+        let (reply, trace) = crate::sources::x_reply::generate_reply(&router, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(reply, generated);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("runtime.db");
+        let slack = save_x_reply_parts(&db, target, &ctx, &reply, &trace).unwrap();
+        let rows = DraftStore::open(&db)
+            .unwrap()
+            .list_by_id_prefix("XREPLY-", 10)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let stored = &rows[0];
+        assert!(slack.contains(&stored.body), "{slack}");
+        let meta = ReplyMeta::parse(&stored.research_pack).unwrap();
+        let request = x_reply_publish_request(&stored.draft_id, &meta, &stored.body).unwrap();
+        crate::publish::validate_x_reply_payload(&request.body).unwrap();
+        assert_eq!(request.body, stored.body);
+        ship_x_post(&db, "playground", request, Some(PublishMode::Playground))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reworked_x_reply_is_saved_and_passes_playground_ship_unchanged() {
+        let reported = "J'adore qu'on demande ça, mais mon automatisation a besoin d'un humain pour ne pas s'y mettre lui-même 🦉";
+        let client = Arc::new(SequenceWriter(
+            Mutex::new(VecDeque::from([reported.into()])),
+            Mutex::new(Vec::new()),
+        ));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".into(), client as Arc<dyn LlmClient>)]);
+        let router = Arc::new(FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Draft,
+                vec![ChainCandidate::new("fixture", "model")],
+            ),
+        ));
+        let meta = ReplyMeta {
+            surface: "x".into(),
+            url: "https://x.com/test/status/123".into(),
+            author: "Test".into(),
+            parent_body: "A different question.".into(),
+            target_body: String::new(),
+            activity_id: None,
+            comment_id: None,
+            status_id: Some("123".into()),
+        };
+        let (reply, trace) = rewrite_reply_llm(&router, &meta, "Prior reply", "", &[], true)
+            .await
+            .unwrap();
+        assert_eq!(reply, reported.replace(" 🦉", ". 🦉"));
+        let model = format!("reply-comment/rework | {}", trace.model_label());
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("runtime.db");
+        save_open_reply(
+            &db,
+            &SaveOpenReply {
+                id: "XREPLY-1",
+                subject: "test",
+                reply: &reply,
+                meta: &meta,
+                model: &model,
+                tokens_in: trace.prompt_tokens,
+                tokens_out: trace.completion_tokens,
+            },
+        )
+        .unwrap();
+        let stored = DraftStore::open(&db)
+            .unwrap()
+            .get("XREPLY-1")
+            .unwrap()
+            .unwrap();
+        let expected = crate::llm::disclosure::ensure_stored_disclosure(
+            &reply,
+            &model,
+            trace.prompt_tokens,
+            trace.completion_tokens,
+        );
+        assert_eq!(stored.body, expected);
+        let request = x_reply_publish_request("XREPLY-1", &meta, &stored.body).unwrap();
+        crate::publish::validate_x_reply_payload(&request.body).unwrap();
+        ship_x_post(&db, "playground", request, Some(PublishMode::Playground))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reported_existing_x_reply_passes_playground_unchanged() {
+        let reported = "J'adore qu'on demande ça, mais mon automatisation a besoin d'un humain pour ne pas s'y mettre lui-même 🦉";
+        let meta = ReplyMeta {
+            surface: "x".into(),
+            url: "https://x.com/test/status/123".into(),
+            author: "Test".into(),
+            parent_body: "A different question.".into(),
+            target_body: String::new(),
+            activity_id: None,
+            comment_id: None,
+            status_id: Some("123".into()),
+        };
+        let model = "reply-comment/x | ollama/qwen3.5:9b";
+        let body = crate::llm::disclosure::ensure_stored_disclosure(reported, model, 339, 29);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("runtime.db");
+        let store = DraftStore::open(&db).unwrap();
+        store
+            .upsert(&stored_from_payload(DraftPayload {
+                draft_id: "XREPLY-1".into(),
+                subject: "test".into(),
+                body: body.clone(),
+                model: model.into(),
+                tokens_in: 339,
+                tokens_out: 29,
+                sources: vec![meta.url.clone()],
+                link_options: Vec::new(),
+                research_pack: meta.encode(),
+            }))
+            .unwrap();
+        let request = x_reply_publish_request("XREPLY-1", &meta, &body).unwrap();
+        crate::publish::validate_x_reply_payload(&request.body).unwrap();
+        ship_x_post(&db, "playground", request, Some(PublishMode::Playground))
+            .await
+            .unwrap();
+        let stored = store.get("XREPLY-1").unwrap().unwrap();
+        assert_eq!(stored.body, body);
+        assert_eq!(stored.status, status::OPEN);
     }
 
     #[test]

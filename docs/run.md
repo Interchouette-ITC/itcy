@@ -127,12 +127,18 @@ unchanged; `/change_url` can override its selection before acceptance.
 ## X
 
 `/reply_comment` status fetch supports both legacy X tweet test IDs and the
-redesigned article markup. It requires the requested status permalink and reads
+redesigned article markup, including edited posts whose timestamp links to edit
+history. It requires the requested status ID in that article's link and reads
 only that article's post text, not a parent or nested quoted post.
 X replies include the AI model and token disclosure in the published reply;
 the complete text, including the disclosure, must fit X's 280-weighted limit.
 Drafting and AI rework retry overlong replies with a calculated text budget;
 an oversized replacement is rejected before saving, never silently truncated.
+X replies are normalized and checked against the publication gate before saving,
+so Slack shows the same checked text. Existing replies are not blocked merely
+for punctuation style, and approval never silently changes their punctuation.
+Standalone replies are not processed as tweet drafts: their line breaks and
+wording remain unchanged between the Slack preview and publication.
 
 X ship supports both the legacy test-ID controls and the redesigned
 `/compose/post` sidebar link, textarea, and dialog Post/Reply buttons. It checks
@@ -143,8 +149,10 @@ Reply textareas use the distinct `Post your reply` label/placeholder; root-post
 textareas use `What's happening?`. Both are recognized, including when an inline
 reply textarea and the reply dialog are visible together.
 The parent post's Reply button is selected within its own article, supporting
-both legacy test IDs and the redesigned accessible button label. Missing reply
-controls save a screenshot and HTML before failing.
+both legacy test IDs and the redesigned accessible button label. Edited
+parent posts are recognized by their edit-history links during both control
+selection and reply confirmation. Missing reply controls save a screenshot
+and HTML before failing.
 Ship, status and pulse hold the shared Brave lock in their shell, but do not
 pass its file descriptor to Brave; an orphaned browser cannot retain the lock
 after the owning shell exits.
@@ -163,6 +171,12 @@ submitted prose. Overflow replies verify the parent's status ID and root text
 before opening its reply composer, preventing attachment to an unrelated thread.
 After submission, the reply's own permalink must show the intended parent
 immediately before it in the conversation before ship success is recorded.
+Quoted posts nested inside a conversation article are not treated as separate
+conversation entries when checking that parent.
+Standalone replies are resolved in the parent conversation (not only the
+profile's Posts tab). If reply submission may have succeeded but cannot be
+confirmed, production retries are blocked until the existing post is verified
+and reconciled; previously confirmed successful replies are reused.
 
 Offline browser fixtures (no login or publishing) can be run with the existing
 Playwright installation:
