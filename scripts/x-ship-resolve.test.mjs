@@ -300,6 +300,16 @@ test("Relate reply under Cisco cannot be confirmed as a successful Relate thread
   assert.equal(replyHasParent(repaired, "2125592580473651283", "2125592539680174343"), true);
 });
 
+test("standalone reply recognizes another author's parent and requires the immediate parent", () => {
+  const parent = { statusHrefs: ["/sidequestforevr/status/2129323336455077978"] };
+  const own = { statusHrefs: ["/Interchouette/status/2129575769030697016"] };
+  assert.equal(replyHasParent({ articles: [parent, own] }, "2129575769030697016", "2129323336455077978"), true);
+  assert.equal(replyHasParent({ articles: [parent, own] }, "2129575769030697016", "123"), false);
+  const other = { statusHrefs: ["/someone/status/999"] };
+  assert.equal(replyHasParent({ articles: [parent, other, own] }, "2129575769030697016", "2129323336455077978"), false);
+  assert.equal(replyHasParent({ articles: [parent, { statusHrefs: ["/someone/status/2129575769030697016"] }] }, "2129575769030697016", "2129323336455077978"), false);
+});
+
 test("pickLatestOwnPost refuses old timeline when Post did not create a newer id", () => {
   const before = "2091000000000000000";
   const found = pickLatestOwnPost(

@@ -13,7 +13,7 @@ import {
   scanProfileTimeline,
   submitPostButton,
 } from "./x-ship-ui.mjs";
-import { pickLatestOwnPost } from "./x-ship-resolve.mjs";
+import { pickLatestOwnPost, replyHasParent } from "./x-ship-resolve.mjs";
 
 test("composerText reads textarea values, not their empty innerText", async () => {
   const text = "Rust.\n\n`code` \u{1f989}";
@@ -53,6 +53,25 @@ test("legacy and redesigned X controls", {
       assert.equal(await replyButton(page, "123").innerText(), "Legacy reply");
       await page.setContent('<a href="/compose/post?in_reply_to=123">Reply link</a>');
       assert.equal(await replyButton(page, "123").innerText(), "Reply link");
+    });
+    await t.test("edited parent history link selects its own reply, not a quoted post", async () => {
+      await page.setContent(`
+        <article>
+          <article>
+            <a href="/other/status/999">quoted post</a>
+            <button aria-label="1 Reply. Reply">Quoted reply</button>
+          </article>
+          <a href="/FuturLucide/status/123/history">Last edited</a>
+          <a href="/FuturLucide/status/123/analytics">Views</a>
+          <button aria-label="10 Replies. Reply">Parent reply</button>
+          <textarea placeholder="Post your reply"></textarea><button>Reply</button>
+        </article>
+      `);
+      assert.equal(await replyButton(page, "123").innerText(), "Parent reply");
+      assert.equal(await replyButton(page, "999").innerText(), "Quoted reply");
+      assert.equal(await replyButton(page, "12").count(), 0);
+      const scan = await scanProfileTimeline(page);
+      assert.deepEqual(scan.articles[0].statusHrefs, ["/FuturLucide/status/123"]);
     });
     await t.test("redesigned sidebar excludes reply and quote links", async () => {
       await page.setContent(`
@@ -200,6 +219,57 @@ test("legacy and redesigned X controls", {
       const scan = await scanProfileTimeline(page);
       assert.deepEqual(scan.articles[0].statusHrefs, ["/Interchouette/status/123"]);
       assert.equal(scan.articles[0].text, "Complete reply.\n\n#Rust\n\nhttps://example.com/full-article");
+    });
+    await t.test("standalone reply resolves on the parent conversation with a foreign author", async () => {
+      await page.setContent(`
+        <article><a href="/sidequestforevr/status/2129323336455077978">Parent</a>
+          <div dir="auto" lang="fr">Une question.</div></article>
+        <article><a href="/Interchouette/status/2129575769030697016">Reply</a>
+          <div dir="auto" lang="fr">Une réponse. 🦉</div></article>
+      `);
+      const scan = await scanProfileTimeline(page);
+      const found = pickLatestOwnPost(scan, ["2129323336455077978"], "2129323336455077978", "Une réponse. 🦉");
+      assert.equal(found?.id, "2129575769030697016");
+      assert.equal(replyHasParent(scan, found.id, "2129323336455077978"), true);
+    });
+    await t.test("confirmation recognizes edited parent even when quote link comes first", async () => {
+      await page.setContent(`
+        <article>
+          <a href="/quoted/status/999">quoted post</a>
+          <a href="/FuturLucide/status/123/history">Last edited</a>
+        </article>
+        <article>
+          <a href="/Interchouette/status/456">reply</a>
+          <div dir="auto" lang="en">A complete reply.</div>
+        </article>
+      `);
+      const scan = await scanProfileTimeline(page);
+      assert.deepEqual(scan.articles[0].statusHrefs, [
+        "/FuturLucide/status/123", "/quoted/status/999",
+      ]);
+      assert.equal(replyHasParent(scan, "456", "123"), true);
+      assert.equal(replyHasParent(scan, "456", "999"), false);
+    });
+    await t.test("quoted nested article does not break parent confirmation", async () => {
+      await page.setContent(`
+        <article>
+          <a href="/FuturLucide/status/123/history">Last edited</a>
+          <div dir="auto" lang="fr">Parent text.</div>
+          <article>
+            <a href="/quoted/status/999">quoted post</a>
+            <div dir="auto" lang="en">Quoted text.</div>
+          </article>
+        </article>
+        <article>
+          <a href="/Interchouette/status/456">reply</a>
+          <div dir="auto" lang="en">A complete reply.</div>
+        </article>
+      `);
+      const scan = await scanProfileTimeline(page);
+      assert.equal(scan.articles.length, 2);
+      assert.equal(replyHasParent(scan, "456", "123"), true);
+      assert.equal(replyHasParent(scan, "456", "999"), false);
+      assert.equal(pickLatestOwnPost(scan, [], "123", "Quoted text."), null);
     });
     await t.test("Carbon captured card resolves despite X canonicalizing handle case", async () => {
       await page.setContent(`

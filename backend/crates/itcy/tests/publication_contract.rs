@@ -118,7 +118,7 @@ async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit(
         (
             format!("{}\n\n{footer}", aerate_tweet_commentary(OPENCRABS)),
             Some("123".to_string()),
-            Some("single tweet body"),
+            Some("including AI disclosure"),
         ),
         (
             "Correct. 🦉\n\nNext paragraph.".to_string(),

@@ -42,6 +42,7 @@ const quoteId = (process.env.ITCY_TWITTER_QUOTE_STATUS_ID || "").trim();
 const replyFile = (process.env.ITCY_TWITTER_REPLY_TEXT_FILE || "").trim();
 const inReplyToId = (process.env.ITCY_TWITTER_IN_REPLY_TO_STATUS_ID || "").trim();
 let pendingThreadRoot = null;
+let pendingStandaloneReply = false;
 
 function looksLoggedOut(url, html) {
   const u = (url || "").toLowerCase();
@@ -63,6 +64,9 @@ function looksLoggedOut(url, html) {
 }
 
 function fail(detail) {
+  if (pendingStandaloneReply && !String(detail).includes("X reply submission outcome unknown")) {
+    detail = `X reply submission outcome unknown; verify the parent and existing replies before retrying: ${detail}`;
+  }
   if (pendingThreadRoot && !String(detail).includes("partial X thread:")) {
     detail = `partial X thread: root=${pendingThreadRoot.id} url=${pendingThreadRoot.url}; ${detail}; do not repost root`;
   }
@@ -426,7 +430,7 @@ async function resolveAfterPost(page, excludeIds, beforeId, toastHref, expectedT
   return null;
 }
 
-async function postReply(replyPage, replyText, parent, excludeIds) {
+async function postReply(replyPage, replyText, parent, excludeIds, beforeId) {
   await replyPage.goto(parent.url, {
     waitUntil: "domcontentloaded",
     timeout: 60000,
@@ -443,6 +447,10 @@ async function postReply(replyPage, replyText, parent, excludeIds) {
     );
     if (!matched) fail(`reply parent ${parent.id} does not match the published root text`);
   }
+  const beforeScan = await scanProfileTimeline(replyPage);
+  const existingIds = beforeScan.articles.flatMap((article) =>
+    article.statusHrefs.map((href) => href.match(/\/status\/(\d+)$/)?.[1]).filter(Boolean)
+  );
   const btn = replyButton(replyPage, parent.id);
   try {
     await btn.waitFor({ state: "visible", timeout: 20000 });
@@ -454,14 +462,43 @@ async function postReply(replyPage, replyText, parent, excludeIds) {
   await replyPage.waitForTimeout(800);
   const scope = await activeComposerScope(replyPage);
   await fillComposer(replyPage, replyText, scope);
+  if (inReplyToId) {
+    pendingStandaloneReply = true;
+    process.stderr.write("X reply submission outcome unknown until confirmation; verify before retrying.\n");
+  }
   const toastHref = await clickPost(scope);
-  const skip = excludeIds.concat([parent.id]);
-  const found = await resolveAfterPost(replyPage, skip, parent.id, toastHref, replyText);
+  const skip = excludeIds.concat([parent.id], existingIds);
+  let found = resolvePostedStatus({
+    toastHref,
+    scan: { articles: [] },
+    excludeIds: skip,
+    beforeId,
+  });
+  if (!found) {
+    for (let i = 0; i < 30; i++) {
+      if (i % 5 === 0) {
+        await replyPage.goto(parent.url, { waitUntil: "domcontentloaded", timeout: 60000 });
+      }
+      const scan = await scanProfileTimeline(replyPage);
+      found = resolvePostedStatus({
+        toastHref: null, scan, excludeIds: skip, beforeId, expectedText: replyText,
+      });
+      if (found) break;
+      await replyPage.waitForTimeout(1000);
+    }
+  }
   if (!found) return null;
   await replyPage.goto(found.url, { waitUntil: "domcontentloaded", timeout: 60000 });
   for (let i = 0; i < 40; i++) {
     const scan = await scanProfileTimeline(replyPage);
-    if (replyHasParent(scan, found.id, parent.id)) return found;
+    const matched = scan.articles.some((art) =>
+      art.statusHrefs.some((href) => href.toLowerCase() === `/interchouette/status/${found.id}`) &&
+      postedTextMatches(art.text, replyText)
+    );
+    if (matched && replyHasParent(scan, found.id, parent.id)) {
+      pendingStandaloneReply = false;
+      return found;
+    }
     await replyPage.waitForTimeout(250);
   }
   const cap = await captureOverlay(replyPage, "reply-parent-mismatch");
@@ -571,7 +608,7 @@ async function main() {
         id: inReplyToId,
         url: `https://x.com/i/web/status/${inReplyToId}`,
       };
-      const found = await postReply(replyPage, text, parent, []);
+      const found = await postReply(replyPage, text, parent, [], beforeId);
       if (!found) {
         const cap = await captureOverlay(replyPage, "in-reply-resolve-miss");
         fail(
@@ -602,7 +639,7 @@ async function main() {
       pendingThreadRoot = found;
       replyPage = await context.newPage();
       try {
-        replyFound = await postReply(replyPage, replyText, found, excludeIds);
+        replyFound = await postReply(replyPage, replyText, found, excludeIds, found.id);
       } catch (e) {
         fail(`partial X thread: root=${found.id} url=${found.url}; reply failed: ${e}; do not repost root`);
       }

@@ -28,7 +28,7 @@ export async function extractStatus(page, wantId) {
         try {
           const url = new URL(link.getAttribute("href"), "https://x.com");
           if (!["x.com", "www.x.com", "twitter.com", "www.twitter.com"].includes(url.hostname.toLowerCase())) return null;
-          const match = url.pathname.match(/^\/([A-Za-z0-9_]+)\/status\/(\d+)\/?$/);
+          const match = url.pathname.match(/^\/([A-Za-z0-9_]+)\/status\/(\d+)(?:\/history)?\/?$/);
           return match && match[2] === id ? { handle: match[1], id: match[2] } : null;
         } catch {
           return null;

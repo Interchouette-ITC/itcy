@@ -54,6 +54,24 @@ test("status extraction selects the exact post on legacy and redesigned X", {
         text: "First line\nSecond line",
       });
     });
+    await t.test("edited status uses its history link without selecting the quoted post", async () => {
+      await page.setContent(`
+        <article>
+          <a href="/FuturLucide">Futur Lucide</a><a href="/FuturLucide">@FuturLucide</a>
+          <div dir="auto" lang="fr">Première partie.<br><br>Texte complet.</div>
+          <article><a href="/other/status/999">quote</a><div dir="auto" lang="fr">Texte cité.</div></article>
+          <a href="/FuturLucide/status/2129488823453168114/history">Last edited</a>
+          <a href="/FuturLucide/status/2129488823453168114/analytics">Views</a>
+        </article>
+      `);
+      assert.deepEqual(await extractStatus(page, "2129488823453168114"), {
+        status_id: "2129488823453168114",
+        url: "https://x.com/FuturLucide/status/2129488823453168114",
+        author: "Futur Lucide (@FuturLucide)",
+        text: "Première partie.\n\nTexte complet.",
+      });
+      assert.equal(await extractStatus(page, "2129488823453168115"), null);
+    });
     await t.test("does not mistake quoted target for an outer post or return article chrome", async () => {
       await page.setContent(`
         <article><a href="/alice/status/500">outer</a>
