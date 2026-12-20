@@ -65,6 +65,8 @@ Ongoing adds: Slack `/enrich` (Tor, post URLs) and `/ingest` (public pages).
 Thin-page `/ingest` fallback only (`scripts/fetch-public-page.sh`). Default unchanged. Set `ITCY_PW_BROWSER=obscura` in `.env` to try Obscura CDP; install binary under `tools/obscura/`. Compare baseline vs Obscura: `make obscura-parity`. Draft research (`playwright-mcp.sh`) and X ship are unchanged.
 
 Public fetches can still be denied by the publisher or show a bot challenge. `/ingest` reports these failures rather than storing the challenge as an article; use an accessible source or obtain the article from the publisher.
+For WordPress-style article bodies, extraction includes prose after nested
+sharing or utility controls instead of falling back to the page preview.
 
 ## GitHub wake
 
@@ -75,14 +77,32 @@ ITCy listens on `POST /hooks/github` (loopback). Point a GitHub webhook at your 
 Socket Mode. Channel and bot tokens via `.env` as named in `[slack]`. Without them, HTTP still runs.
 
 `/daily_digest` posts PRESS, then RUST, followed by the existing home, Twitter
-search and Interchouette sections. RUST has up to 20 independently selected
+search and Interchouette sections. PRESS has up to 40 items, with an over-fetched
+pool to allow for listing-page removal. RUST has up to 60 independently selected
 items from the existing X search results; the content must identify Rust
 programming or its tooling, rather than merely matching a Rust search query.
-For digest runs, the browser collector fetches up to 10 results per Rust search
+Every configured keyword is searched daily, without rotating or sampling the
+query pool. For digest runs, the collector fetches up to 20 results per Rust search
 instead of three; standalone searches retain their existing limit.
 Query fairness, per-author limits, and prior-day deduplication still apply.
+Rust results from all searches are pooled; concrete technical posts and posts
+with links receive positive ranking bonuses within each query.
+Rust hiring posts and hashtagged posts remain eligible. The remaining sections keep
+their existing item limits and selection rules.
 The RUST items retain their normal `/propose_draft` and `/propose_tweet` actions.
-Existing saved digests keep their original sections.
+If no Rust items survive collection and filtering, the digest explicitly posts
+`RUST 0` instead of silently omitting the section; check the X pulse and digest
+warnings. X posts without readable text are skipped and logged rather than
+being presented as URL-only research. Existing saved digests keep their items.
+Home tabs are selected using their pinned-timeline identifiers when available,
+with named tabs retained for the legacy layout. For You, Following and individual
+searches fail independently: a broken tab does not discard the other results
+or prevent keyword searches. If X collection fails entirely, `/daily_digest`
+reports the failure instead of saving a misleading press-only digest.
+Collector JSON is fully flushed before disconnecting from the browser, including
+responses larger than the stdout pipe buffer. Deduplication runs across all
+sections before selection: X status URL aliases, repeated tweet text, normalized
+article URLs and duplicate titles cannot occupy multiple sections.
 
 `/draft_about` creates a LinkedIn `DRAFT-` reference; `/tweet_about` creates an X
 `TWEET-` reference. `/accept` routes by that reference, not by the word "draft"
@@ -159,6 +179,16 @@ after the owning shell exits.
 Root posts, overflow replies, and standalone replies use the visible composer
 dialog when present, keeping text entry and submission in the same scope rather
 than mixing the background inline reply box with the dialog's Reply button.
+An empty inline reply box remaining visible is not a submission failure.
+Before submission, the publisher dismisses recognized “Maybe later” prompts,
+then verifies the active composer still contains the approved text. If the
+composer is not ready, it captures diagnostics without submitting.
+Post-submit composer state is read in one non-waiting DOM snapshot, so a closing
+dialog cannot trigger a locator timeout between visibility and text checks.
+A status toast is used immediately without re-reading the disappearing composer.
+Post-submit upsells do not determine publish success; missing UI acknowledgement
+falls through to published-text and parent verification without submitting again.
+Only a verified published post is reported as successful.
 Disabled-submit failures also save a screenshot and HTML; they do not assume the
 text exceeded the character limit.
 An unresolved production partial-thread failure blocks a fresh root publish on
@@ -172,7 +202,8 @@ before opening its reply composer, preventing attachment to an unrelated thread.
 After submission, the reply's own permalink must show the intended parent
 immediately before it in the conversation before ship success is recorded.
 Quoted posts nested inside a conversation article are not treated as separate
-conversation entries when checking that parent.
+conversation entries, and their overlay links are excluded from the enclosing
+post's status links, when checking that parent.
 Standalone replies are resolved in the parent conversation (not only the
 profile's Posts tab). If reply submission may have succeeded but cannot be
 confirmed, production retries are blocked until the existing post is verified

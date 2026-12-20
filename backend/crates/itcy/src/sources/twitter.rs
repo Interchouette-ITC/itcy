@@ -293,7 +293,7 @@ impl TwitterTool {
             return Ok(Vec::new());
         }
         if let Some(bearer) = self.creds.bearer.as_ref().filter(|s| !s.is_empty()) {
-            return search_recent(bearer, queries).await;
+            return search_recent(bearer, queries, false).await;
         }
         run_pulse_script("search", queries).await
     }
@@ -313,7 +313,7 @@ impl TwitterTool {
                 Ok(hits) => out.extend(hits),
                 Err(e) => warn!(error = %e, "twitter: following API failed"),
             }
-            match search_recent(bearer, queries).await {
+            match search_recent(bearer, queries, true).await {
                 Ok(hits) => out.extend(hits),
                 Err(e) => warn!(error = %e, "twitter: search API failed"),
             }
@@ -345,10 +345,12 @@ async fn run_pulse_script(
     };
     let mut cmd = Command::new("bash");
     cmd.arg(&script).arg(mode);
-    for q in queries
-        .iter()
-        .take(crate::sources::twitter_queries::MAX_SEARCHES_PER_RUN)
-    {
+    let max_queries = if mode == "digest" {
+        queries.len()
+    } else {
+        crate::sources::twitter_queries::MAX_SEARCHES_PER_RUN
+    };
+    for q in queries.iter().take(max_queries) {
         let q = q.trim();
         if !q.is_empty() {
             cmd.arg(q);
@@ -384,6 +386,10 @@ async fn run_pulse_script(
             err.chars().take(240).collect::<String>()
         )));
     }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
+        warn!(mode, detail = %line.chars().take(2000).collect::<String>(), "twitter: pulse diagnostics");
+    }
     let raw = String::from_utf8_lossy(&output.stdout);
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -396,6 +402,7 @@ async fn run_pulse_script(
         mode = %mode,
         query = %query_log,
         hits = hits.len(),
+        bytes = output.stdout.len(),
         "twitter: pulse done"
     );
     Ok(hits)
@@ -415,21 +422,29 @@ const MAX_HITS_PER_API_SEARCH: usize = 3;
 async fn search_recent(
     bearer: &str,
     queries: &[String],
+    digest: bool,
 ) -> Result<Vec<TwitterHit>, TwitterToolError> {
     let client = reqwest::Client::new();
     let mut hits = Vec::new();
-    for q in queries
-        .iter()
-        .take(crate::sources::twitter_queries::MAX_SEARCHES_PER_RUN)
-    {
+    let max_queries = if digest {
+        queries.len()
+    } else {
+        crate::sources::twitter_queries::MAX_SEARCHES_PER_RUN
+    };
+    for q in queries.iter().take(max_queries) {
+        let hit_limit = if digest && crate::sources::twitter_queries::is_rustish_query(q) {
+            20
+        } else {
+            MAX_HITS_PER_API_SEARCH
+        };
         let q = ensure_lang_en(q);
         if q.is_empty() {
             continue;
         }
         info!(query = %crate::sources::query_for_log(&q), "twitter: API search");
         let url = format!(
-            "{TWITTER_API_V2_BASE}/tweets/search/recent?query={}&max_results=10&tweet.fields=created_at,text,entities",
-            urlencoding_lite(&q)
+            "{TWITTER_API_V2_BASE}/tweets/search/recent?query={}&max_results={}&tweet.fields=created_at,text,entities",
+            urlencoding_lite(&q), hit_limit.max(10)
         );
         let resp = client
             .get(&url)
@@ -453,7 +468,7 @@ async fn search_recent(
         let mut taken = 0usize;
         if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
             for tw in arr {
-                if taken >= MAX_HITS_PER_API_SEARCH {
+                if taken >= hit_limit {
                     break;
                 }
                 if let Some(mut hit) = hit_from_tweet(tw, "twitter") {

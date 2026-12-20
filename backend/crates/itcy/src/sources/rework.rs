@@ -1120,6 +1120,18 @@ fn strip_leading_tweet_id(body: &str) -> String {
 #[cfg(all(test, itcy_kitchen_prompts))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rework_preserves_inline_emoji_without_breaking_the_clause() {
+        let opening = "Policy drafts pile up faster than the open-weight debate actually moves, and 🦉 ITCy finds it hard to reconcile the noise with the substance.";
+        let body = format!(
+            "{opening}\n\n{}",
+            "Engineers need concrete evidence about model safety, deployment costs, and the practical effects of proposed regulation on open research. ".repeat(4)
+        );
+        let out = scrub_rework_draft_writer_body(&body, "")
+            .expect("rework must accept and preserve the complete sentence");
+        assert_eq!(out.split("\n\n").next(), Some(opening));
+    }
     use crate::prompts::{AI_CMO, FORM_CRAFT_X};
 
     #[test]

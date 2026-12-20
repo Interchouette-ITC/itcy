@@ -3,10 +3,17 @@
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import test from "node:test";
 import {
   activeComposerScope,
   composerBox,
+  composerHasPendingText,
   composerText,
   profilePostButton,
   replyButton,
@@ -25,6 +32,148 @@ test("composerText reads textarea values, not their empty innerText", async () =
   }
 });
 
+test("full publisher verifies replies without relying on composer dismissal or toast", {
+  skip: !process.env.PLAYWRIGHT_REQUIRE_FROM &&
+    "Set PLAYWRIGHT_REQUIRE_FROM to run offline browser fixtures",
+  timeout: 180000,
+}, async (t) => {
+  const { chromium } = createRequire(process.env.PLAYWRIGHT_REQUIRE_FROM)("playwright");
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  const folder = await mkdtemp(join(tmpdir(), "itcy-ship-confirm-test-"));
+  const rootText = "A complete Rust root.";
+  const replyText = "A complete overflow reply with Rust and WASM.";
+  const rootFile = join(folder, "root.txt");
+  const replyFile = join(folder, "reply.txt");
+  await writeFile(rootFile, rootText);
+  await writeFile(replyFile, replyText);
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(join(folder, "profile"), {
+      headless: true,
+      executablePath: process.env.ITCY_BROWSER_EXECUTABLE || undefined,
+      args: [`--remote-debugging-port=${port}`],
+    });
+    for (const scenario of [
+      { name: "root dialog disappears after submission with a toast", posted: true, cleared: true, rootDialog: true },
+      { name: "root dialog disappears after submission without a toast", posted: true, cleared: true, rootDialog: true, noRootToast: true },
+      { name: "posted reply clears inline composer and opens Plus upsell", posted: true, cleared: true },
+      { name: "reply popup after entering text hides submit until dismissed", posted: true, cleared: true, preSubmitPopup: true },
+      { name: "posted reply leaves composer text without any acknowledgement", posted: true, cleared: false },
+      { name: "cleared composer without a published reply remains a failure", posted: false, cleared: true },
+    ]) {
+      await t.test(scenario.name, async () => {
+        let rootPosted = false;
+        let replySubmitted = false;
+        const submissions = [];
+        const article = (id, text) =>
+          `<article><a href="/Interchouette/status/${id}">timestamp</a><div dir="auto" lang="en">${text}</div></article>`;
+        const conversation = () => `
+          ${article("200", rootText)}
+          <a href="/compose/post?in_reply_to=200">Reply</a>
+          <textarea aria-label="Post your reply" placeholder="Post your reply">${replySubmitted && !scenario.cleared ? replyText : ""}</textarea>
+          <button>Reply</button>
+          ${replySubmitted && scenario.posted ? article("201", replyText) : ""}
+        `;
+        await context.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.pathname === "/fixture-submit") {
+            const submitted = route.request().postDataJSON();
+            submissions.push(submitted);
+            if (submitted.reply) replySubmitted = true;
+            else rootPosted = true;
+            await route.fulfill({ contentType: "application/json", body: "{}" });
+            return;
+          }
+          let body;
+          if (url.pathname === "/Interchouette") {
+            body = `<a href="/compose/post">Post</a>${article(rootPosted ? "200" : "100", rootPosted ? rootText : "An older post.")}`;
+          } else if (url.pathname === "/compose/post") {
+            const reply = url.searchParams.has("in_reply_to");
+            body = `${scenario.rootDialog && !reply ? '<div role="dialog">' : ""}<textarea aria-label="${reply ? "Post your reply" : "What's happening?"}"></textarea><button>${reply ? "Reply" : "Post"}</button>${scenario.rootDialog && !reply ? "</div>" : ""}
+              <script>
+                if (${reply && !!scenario.preSubmitPopup}) {
+                  document.querySelector("textarea").addEventListener("input", () => {
+                    const submit = document.querySelector("button");
+                    submit.hidden = true;
+                    const overlay = document.createElement("div");
+                    overlay.setAttribute("role", "dialog");
+                    overlay.innerHTML = "<p>Try X Premium</p><button>Maybe later</button>";
+                    document.body.append(overlay);
+                    const later = overlay.querySelector("button");
+                    later.focus();
+                    later.onclick = () => {
+                      overlay.remove();
+                      submit.hidden = false;
+                      document.querySelector("textarea").value = "";
+                    };
+                  }, { once: true });
+                }
+                document.addEventListener("keydown", async (event) => {
+                  if (event.key !== "Enter" || !event.ctrlKey) return;
+                  if (document.activeElement !== document.querySelector("textarea")) return;
+                  event.preventDefault();
+                  const text = document.querySelector("textarea").value;
+                  await fetch("/fixture-submit", { method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ reply: ${reply}, text }) });
+                  document.body.innerHTML = ${JSON.stringify(reply
+                    ? `${article("200", rootText)}
+                       <textarea aria-label="Post your reply">${scenario.cleared ? "" : replyText}</textarea>
+                       ${scenario.posted ? article("201", replyText) : ""}
+                       <div role="dialog"><p>Want more people to see your reply?</p><button>Upgrade to Plus</button>
+                         <button onclick="this.parentElement.remove()">Maybe later</button></div>`
+                    : scenario.noRootToast ? article("200", rootText) : `<div data-testid="toast"><a href="/Interchouette/status/200">View</a></div>`)};
+                });
+              </script>`;
+          } else if (/^\/Interchouette\/status\/(?:200|201)$/i.test(url.pathname)) {
+            body = conversation();
+          } else {
+            await route.abort();
+            return;
+          }
+          await route.fulfill({ contentType: "text/html; charset=utf-8", body });
+        });
+        try {
+          const result = await promisify(execFile)(process.execPath, ["scripts/post-twitter.mjs"], {
+            env: {
+              ...process.env,
+              ITCY_TWITTER_CDP_URL: `http://127.0.0.1:${port}`,
+              ITCY_TWITTER_POST_TEXT_FILE: rootFile,
+              ITCY_TWITTER_REPLY_TEXT_FILE: replyFile,
+              ITCY_TWITTER_QUOTE_STATUS_ID: "",
+              ITCY_TWITTER_IN_REPLY_TO_STATUS_ID: "",
+              ITCY_X_SHIP_DEBUG_DIR: join(folder, "screenshots"),
+            },
+            timeout: 90000,
+          }).then(
+            ({ stdout }) => JSON.parse(stdout),
+            (error) => {
+              assert.ok(error.stdout, error.message);
+              return JSON.parse(error.stdout);
+            },
+          );
+          assert.deepEqual(submissions, [{ reply: false, text: rootText }, { reply: true, text: replyText }], JSON.stringify(result));
+          assert.equal(result.ok, scenario.posted, JSON.stringify(result));
+          if (scenario.posted) {
+            assert.equal(result.status_id, "200");
+            assert.equal(result.reply_status_id, "201");
+          } else {
+            assert.match(result.detail, /partial X thread: root=200/);
+            assert.match(result.detail, /do not repost root/);
+          }
+        } finally {
+          await context.unroute("**/*");
+        }
+      });
+    }
+  } finally {
+    if (context) await context.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test("legacy and redesigned X controls", {
   skip: !process.env.PLAYWRIGHT_REQUIRE_FROM &&
     "Set PLAYWRIGHT_REQUIRE_FROM to run offline browser fixtures",
@@ -37,6 +186,31 @@ test("legacy and redesigned X controls", {
   try {
     const page = await browser.newPage();
     await page.route("**/*", (route) => route.abort());
+    await t.test("composer removal between visibility and text reads cannot block confirmation", async () => {
+      await page.setContent('<div role="dialog"><textarea aria-label="What\'s happening?">Submitted text.</textarea></div>');
+      const scope = await activeComposerScope(page);
+      const locator = composerBox(scope);
+      const racingScope = {
+        locator: () => ({
+          first: () => ({
+            isVisible: async () => {
+              const visible = await locator.isVisible();
+              await page.locator('[role="dialog"]').evaluate((el) => el.remove());
+              return visible;
+            },
+            evaluate: (fn) => locator.evaluate(fn, undefined, { timeout: 250 }),
+            evaluateAll: (fn) => locator.evaluateAll(fn),
+          }),
+        }),
+      };
+      await assert.doesNotReject(() => composerHasPendingText(racingScope));
+      await page.setContent("<p>The composer has closed.</p>");
+      assert.equal(await composerHasPendingText(scope), false);
+      await page.setContent('<textarea aria-label="Post your reply"></textarea>');
+      assert.equal(await composerHasPendingText(page), false);
+      await composerBox(page).fill("Pending text.");
+      assert.equal(await composerHasPendingText(page), true);
+    });
     await t.test("reply control is scoped to the intended parent across X layouts", async () => {
       await page.setContent(`
         <article><a href="/other/status/999">other</a>
@@ -270,6 +444,27 @@ test("legacy and redesigned X controls", {
       assert.equal(replyHasParent(scan, "456", "123"), true);
       assert.equal(replyHasParent(scan, "456", "999"), false);
       assert.equal(pickLatestOwnPost(scan, [], "123", "Quoted text."), null);
+    });
+    await t.test("quoted overlay link does not hide the reply permalink", async () => {
+      await page.setContent(`
+        <article>
+          <a href="/Interchouette/status/123">parent</a>
+          <div dir="auto" lang="en">Parent text.</div>
+        </article>
+        <article>
+          <div dir="auto" lang="en">A complete reply.</div>
+          <div class="embedded-tweet">
+            <a href="/quoted/status/999" aria-hidden="true"></a>
+            <article><a href="/quoted/status/999">quoted post</a></article>
+          </div>
+          <a href="/Interchouette/status/456">reply</a>
+        </article>
+      `);
+      const scan = await scanProfileTimeline(page);
+      assert.deepEqual(scan.articles[1].statusHrefs, ["/Interchouette/status/456"]);
+      assert.equal(replyHasParent(scan, "456", "123"), true);
+      assert.equal(replyHasParent(scan, "456", "999"), false);
+      assert.equal(pickLatestOwnPost(scan, [], "123", "A complete reply.")?.id, "456");
     });
     await t.test("Carbon captured card resolves despite X canonicalizing handle case", async () => {
       await page.setContent(`

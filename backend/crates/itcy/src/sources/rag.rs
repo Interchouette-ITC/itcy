@@ -2139,6 +2139,18 @@ That matters when feature requests and bugs land from multiple surfaces at once.
     }
 
     #[test]
+    fn scrub_preserves_inline_emoji_without_breaking_the_clause() {
+        let opening = "Policy drafts pile up faster than the open-weight debate actually moves, and 🦉 ITCy finds it hard to reconcile the noise with the substance.";
+        let body = format!(
+            "{opening}\n\n{}",
+            "Engineers need concrete evidence about model safety, deployment costs, and the practical effects of proposed regulation on open research. ".repeat(4)
+        );
+        let out = scrub_and_validate_writer_body(&body, &[], "open-weight models")
+            .expect("the complete sentence must be accepted without rewriting");
+        assert_eq!(out.split("\n\n").next(), Some(opening));
+    }
+
+    #[test]
     fn scrub_preserves_woven_emoji_bar() {
         // Keep well above the thin-body fallback threshold so scrub does not replace prose.
         let body = "\

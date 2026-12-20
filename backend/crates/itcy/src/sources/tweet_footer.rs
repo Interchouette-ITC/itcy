@@ -411,14 +411,39 @@ pub fn strip_bare_x_status_lines(body: &str) -> String {
     out
 }
 
-/// First allowed https in the operator brief (instructions, else anywhere in the text).
+/// Cite URL from the operator brief.
 ///
-/// A URL in `/tweet_about` / `/draft_about` instructions **is** the cite. No keyword.
+/// A URL in `/tweet_about` / `/draft_about` text **is** the cite; no keyword is required.
+/// When the brief mentions several URLs, the one right after `cite` / `source` / `via` /
+/// `quote` wins (`on https://crates.io/ ... cite https://x.com/...`, TWEET-20261218-000321);
+/// otherwise the first.
 #[must_use]
 pub fn extract_brief_cite(brief: &str) -> Option<String> {
-    extract_https_urls(brief)
+    let urls: Vec<String> = extract_https_urls(brief)
         .into_iter()
-        .find(|u| is_allowed_tweet_cite(u))
+        .filter(|u| is_allowed_tweet_cite(u))
+        .collect();
+    if urls.len() > 1 {
+        if let Some(u) = urls.iter().find(|u| url_marked_as_cite(brief, u)) {
+            return Some(u.clone());
+        }
+    }
+    urls.into_iter().next()
+}
+
+fn url_marked_as_cite(brief: &str, url: &str) -> bool {
+    brief.match_indices(url).any(|(at, _)| {
+        let word = brief[..at]
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '<' | '('))
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            word.as_str(),
+            "cite" | "cites" | "citing" | "source" | "src" | "via" | "quote"
+        )
+    })
 }
 
 /// Keywords from the operator subject (first comma clause; drop URLs and filler).
@@ -1019,6 +1044,21 @@ Link: 2
         assert_eq!(options[0], "https://x.com/a/status/9");
         assert!(crate::publish::tweet_text_for_api(&out).contains("x.com/a/status/9"));
         assert!(!crate::publish::tweet_text_for_api(&out).contains("hotpath.rs"));
+    }
+
+    #[test]
+    fn extract_brief_cite_prefers_marked_cite_over_earlier_url() {
+        let brief = "the `anthropic` crate on https://crates.io/ was a community SDK until today. \
+            0.0.9 is marked deprecated the name transferred, cite https://x.com/jayzhoupro/status/2133413662752948541";
+        assert_eq!(
+            extract_brief_cite(brief).as_deref(),
+            Some("https://x.com/jayzhoupro/status/2133413662752948541")
+        );
+        let marked_second = "see https://www.theverge.com/news/1/a and source: https://www.infoworld.com/article/2/b.html";
+        assert_eq!(
+            extract_brief_cite(marked_second).as_deref(),
+            Some("https://www.infoworld.com/article/2/b.html")
+        );
     }
 
     #[test]

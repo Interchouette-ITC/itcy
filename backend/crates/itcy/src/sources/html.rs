@@ -194,10 +194,42 @@ fn element_inner_from_open_tag<'a>(html: &'a str, lower: &str, open: usize) -> O
     if tag.starts_with('/') {
         return None;
     }
-    let close = format!("</{tag}>");
     let body_start = tag_end + 1;
-    let end = lower[body_start..].find(&close)? + body_start;
-    Some(&html[body_start..end])
+    let open_tag = format!("<{tag}");
+    let close_tag = format!("</{tag}");
+    let mut depth = 1;
+    let mut search = body_start;
+    while let Some(rel) = lower[search..].find('<') {
+        let start = search + rel;
+        let rest = &lower[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            search = start + 4 + comment.find("-->")? + 3;
+            continue;
+        }
+        let tag_boundary = |prefix| {
+            rest.strip_prefix(prefix)
+                .and_then(|tail| tail.as_bytes().first())
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+        };
+        if tag_boundary(close_tag.as_str()) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&html[body_start..start]);
+            }
+        } else if tag_boundary(open_tag.as_str()) {
+            depth += 1;
+        } else if tag_boundary("<script") || tag_boundary("<style") {
+            let close = if tag_boundary("<script") {
+                "</script>"
+            } else {
+                "</style>"
+            };
+            search = start + rest.find(close)? + close.len();
+            continue;
+        }
+        search = start + 1;
+    }
+    None
 }
 
 fn extract_json_ld_article_text(html: &str) -> Option<String> {
@@ -690,6 +722,28 @@ mod tests {
         let text = extract_page_text(html);
         assert!(text.to_ascii_lowercase().contains("angular signals"));
         assert!(!text.to_ascii_lowercase().contains("sign in topics"));
+    }
+
+    #[test]
+    fn extract_post_content_continues_past_nested_sharing_controls() {
+        let html = r#"<html><head>
+<meta property="og:type" content="article">
+<meta property="og:description" content="This preview describes the story, but the article paragraphs contain actual reporting and must not be discarded.">
+</head><body>
+<div class="post-content">
+  <div class="post-utility"><div>Share</div><div>Comment</div></div>
+  <!-- A template marker can mention </div> without closing the wrapper. -->
+  <script>const template = "</div>";</script>
+  <p>Hiring teams said that sorting through duplicate submissions had become a substantial part of their work. Several recruiters described reviewing applications by hand to avoid ruling out candidates who used common formatting.</p>
+  <div><p>The final paragraph explains how the survey was conducted.</p></div>
+</div>
+<div>Related articles and newsletter signup</div>
+</body></html>"#;
+        let text = extract_page_text(html);
+        assert!(text.contains("reviewing applications by hand"));
+        assert!(text.contains("how the survey was conducted"));
+        assert!(!text.contains("This preview"));
+        assert!(!text.contains("newsletter signup"));
     }
 
     #[test]

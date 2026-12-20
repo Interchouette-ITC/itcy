@@ -1,9 +1,8 @@
 # Twitter/X search pool for /daily_digest (English; pulse appends lang:en).
 # Not corpus storage - ephemeral discovery only.
 #
-# Scale: each digest runs at most 20 individual searches (no OR-batching).
-# Picks are spaced across the ranked pool; the phase rotates daily so a
-# large keyword list gets fair coverage over time.
+# Every configured keyword runs daily (no rotation or OR-batching).
+# Rust searches collect up to 20 posts each for the separate 60-item Rust pool.
 # Curate here only (do not auto-pull from other checkouts).
 #
 # weight: ranking preference (higher tends to appear earlier in the ranked list).
@@ -44,6 +43,10 @@ q = "model context protocol rust"
 weight = 8
 
 [[query]]
+q = "agent rust"
+weight = 7
+
+[[query]]
 q = "agentic rust"
 weight = 7
 
@@ -52,12 +55,16 @@ q = "open source rust"
 weight = 8
 
 [[query]]
+q = "lean rust"
+weight = 7
+
+[[query]]
 q = "rust crate"
 weight = 5
 
 [[query]]
 q = "rust github"
-weight = 7
+weight = 9
 
 [[query]]
 q = "blockchain rust"

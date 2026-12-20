@@ -107,14 +107,24 @@ twitter_brave_acquire_lock "${RUN_ROOT}" || exit 1
 WORK="${RUN_ROOT}/run-$$"
 CDP_PORT="$(twitter_brave_pick_cdp_port "${ITCY_TWITTER_CDP_PORT:-}")"
 BRAVE_PID=""
+CDP_BROWSER_WS=""
 
 cleanup() {
+  if [[ -n "${CDP_BROWSER_WS}" ]]; then
+    PLAYWRIGHT_REQUIRE_FROM="${PW_JSON}" node --input-type=module - "${CDP_BROWSER_WS}" <<'JS' || echo "twitter pulse: browser cleanup failed" >&2
+import { createRequire } from "node:module";
+const { chromium } = createRequire(process.env.PLAYWRIGHT_REQUIRE_FROM)("playwright");
+const browser = await chromium.connectOverCDP(process.argv[2], { timeout: 5000 });
+const session = await browser.newBrowserCDPSession();
+await session.send("Browser.close");
+await browser.close();
+JS
+  fi
   if [[ -n "${BRAVE_PID}" ]] && kill -0 "${BRAVE_PID}" 2>/dev/null; then
     kill -TERM "${BRAVE_PID}" 2>/dev/null || true
   fi
-  pkill -TERM -f "user-data-dir=${WORK}" 2>/dev/null || true
   for _ in $(seq 1 20); do
-    if ! pgrep -f "user-data-dir=${WORK}" >/dev/null 2>&1; then
+    if [[ -z "${BRAVE_PID}" ]] || ! kill -0 "${BRAVE_PID}" 2>/dev/null; then
       break
     fi
     sleep 0.25
@@ -194,6 +204,7 @@ if [[ "${ready}" != "1" ]]; then
   echo "Brave CDP not ready on :${CDP_PORT} (see /tmp/itcy-twitter-brave-$$.log)" >&2
   exit 1
 fi
+CDP_BROWSER_WS="$(curl -fsS "http://127.0.0.1:${CDP_PORT}/json/version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["webSocketDebuggerUrl"])')"
 
 cd "${ROOT}"
 # Pass mode + remaining args (search queries) through to Node.

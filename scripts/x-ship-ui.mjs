@@ -22,6 +22,14 @@ export async function composerText(box) {
   );
 }
 
+export async function composerHasPendingText(scope) {
+  return composerBox(scope).evaluateAll((elements) =>
+    elements.some((el) =>
+      (typeof el.value === "string" ? el.value : el.innerText).trim().length > 0
+    )
+  );
+}
+
 export async function scanProfileTimeline(page) {
   return page.evaluate(() => {
     const toast = document.querySelector('[data-testid="toast"] a[href*="/status/"]');
@@ -41,6 +49,10 @@ export async function scanProfileTimeline(page) {
       }
       const statusHrefs = [...art.querySelectorAll('a[href*="/status/"]')]
         .filter((a) => a.closest("article") === art)
+        .filter((a) => {
+          const quote = a.closest(".embedded-tweet");
+          return !quote || !art.contains(quote);
+        })
         .map((a) => a.getAttribute("href"))
         .filter((href) => /^\/(?:i|[A-Za-z0-9_]+)\/status\/\d+(?:\/history)?$/.test(href))
         .sort((a, b) => Number(b.endsWith("/history")) - Number(a.endsWith("/history")))

@@ -8,6 +8,6 @@ export function digestSearchLimit(mode, query) {
     .join(" ")
     .toLowerCase();
   return mode === "digest" && (positive.includes("rust") || positive.includes("ratatui"))
-    ? 10
+    ? 20
     : 3;
 }

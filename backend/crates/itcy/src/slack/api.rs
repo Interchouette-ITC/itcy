@@ -245,7 +245,11 @@ pub async fn post_digest_channel(
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.press_title, &post.press_items).await?;
     tokio::time::sleep(POST_GAP).await;
-    post_thread(bot_token, channel, &post.rust_title, &post.rust_items).await?;
+    if post.rust_items.is_empty() {
+        post_message(bot_token, channel, &post.rust_title).await?;
+    } else {
+        post_thread(bot_token, channel, &post.rust_title, &post.rust_items).await?;
+    }
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.for_you_title, &post.for_you_items).await?;
     tokio::time::sleep(POST_GAP).await;
