@@ -307,17 +307,18 @@ pub fn expand_emoji_shortcodes(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b':' && shortcode_can_open(input, i) {
-            if let Some((name, consumed)) = take_shortcode(&input[i..]) {
-                if let Some(emoji) = shortcode_to_emoji(name) {
-                    out.push_str(emoji);
-                    i += consumed;
-                    continue;
-                }
-                // Looks like `:name:` but is not a known emoji: never ship it to X / LinkedIn.
+        if bytes[i] == b':'
+            && shortcode_can_open(input, i)
+            && let Some((name, consumed)) = take_shortcode(&input[i..])
+        {
+            if let Some(emoji) = shortcode_to_emoji(name) {
+                out.push_str(emoji);
                 i += consumed;
                 continue;
             }
+            // Looks like `:name:` but is not a known emoji: never ship it to X / LinkedIn.
+            i += consumed;
+            continue;
         }
         let Some(ch) = input[i..].chars().next() else {
             break;

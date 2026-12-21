@@ -4,8 +4,8 @@
 //! Thin GitHub REST client for publications BAT PRs (reqwest).
 
 use base64::Engine;
-use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use reqwest::Client;
+use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
@@ -171,11 +171,7 @@ fn playground_flag(key: &str) -> Option<bool> {
 pub fn github_owner_from_pr_url(url: &str) -> Option<&str> {
     let rest = url.trim().strip_prefix("https://github.com/")?;
     let owner = rest.split('/').next()?;
-    if owner.is_empty() {
-        None
-    } else {
-        Some(owner)
-    }
+    if owner.is_empty() { None } else { Some(owner) }
 }
 
 /// `GITHUB_TOKEN` from env or repo-local `.github_credentials` (KEY=value).
@@ -1212,10 +1208,10 @@ impl GithubClient {
             }
             break;
         }
-        if let Some(existing) = self.existing_file(url, branch, &file.path).await? {
-            if contents_match(&existing, &b64) {
-                return Ok(());
-            }
+        if let Some(existing) = self.existing_file(url, branch, &file.path).await?
+            && contents_match(&existing, &b64)
+        {
+            return Ok(());
         }
         Err(GithubError::Api(format_contents_put_error(
             &file.path, &last_body,
@@ -2096,10 +2092,10 @@ fn toml_int_value(line: &str, key: &str) -> Option<u32> {
 
 fn push_toml_string_token(part: &str, out: &mut Vec<String>) {
     let t = part.trim().trim_end_matches(',').trim();
-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        if !inner.is_empty() {
-            out.push(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
-        }
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        && !inner.is_empty()
+    {
+        out.push(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
     }
 }
 
@@ -2233,8 +2229,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_pull_recovers_ambiguous_responses_without_duplicate_prs() {
-        use axum::{http::StatusCode, routing::get, Json, Router};
-        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
         for (first_status, committed, expected_posts, should_succeed) in [
             (StatusCode::BAD_GATEWAY, false, 2, true),
@@ -2308,8 +2304,8 @@ mod tests {
 
     #[tokio::test]
     async fn contents_upload_recovers_transient_failure_and_refreshes_sha() {
-        use axum::{http::StatusCode, routing::get, Json, Router};
-        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
         let puts = Arc::new(AtomicUsize::new(0));
         let reads = puts.clone();
@@ -2366,8 +2362,8 @@ mod tests {
 
     #[tokio::test]
     async fn contents_upload_reports_empty_http_failure_after_bounded_retries() {
-        use axum::{http::StatusCode, routing::get, Router};
-        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+        use axum::{Router, http::StatusCode, routing::get};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
         let puts = Arc::new(AtomicUsize::new(0));
         let writes = puts.clone();
@@ -2413,8 +2409,8 @@ mod tests {
 
     #[tokio::test]
     async fn contents_upload_recovers_rule_timeout_and_recognizes_committed_500() {
-        use axum::{http::StatusCode, routing::get, Json, Router};
-        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
 
         let puts = Arc::new(AtomicUsize::new(0));
         let reads = puts.clone();

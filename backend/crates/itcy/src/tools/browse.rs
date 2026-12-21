@@ -9,7 +9,7 @@ use crate::llm::client::LlmError;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
-use rmcp::{serve_client, RoleClient};
+use rmcp::{RoleClient, serve_client};
 use serde_json::{Map, Value as JsonValue};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -43,10 +43,10 @@ impl HostBrowser {
         cmd.arg(script);
         // Prefer ITCY_PLAYWRIGHT_BROWSERS_PATH or Playwright defaults, not ambient env.
         cmd.env_remove("PLAYWRIGHT_BROWSERS_PATH");
-        if let Ok(p) = std::env::var("ITCY_PLAYWRIGHT_BROWSERS_PATH") {
-            if !p.trim().is_empty() {
-                cmd.env("PLAYWRIGHT_BROWSERS_PATH", p);
-            }
+        if let Ok(p) = std::env::var("ITCY_PLAYWRIGHT_BROWSERS_PATH")
+            && !p.trim().is_empty()
+        {
+            cmd.env("PLAYWRIGHT_BROWSERS_PATH", p);
         }
         cmd.env("ITCY_PW_SCREENSHOTS_DIR", &screenshots_dir);
         let browser = pw_browser_name();
@@ -1070,10 +1070,10 @@ fn normalize_evaluated_url(raw: &str) -> Option<String> {
             return Some(t.to_string());
         }
     }
-    if let Ok(JsonValue::String(s)) = serde_json::from_str::<JsonValue>(raw.trim()) {
-        if s.starts_with("http://") || s.starts_with("https://") {
-            return Some(s);
-        }
+    if let Ok(JsonValue::String(s)) = serde_json::from_str::<JsonValue>(raw.trim())
+        && (s.starts_with("http://") || s.starts_with("https://"))
+    {
+        return Some(s);
     }
     None
 }
@@ -1184,10 +1184,10 @@ fn call_tool_result_to_string(result: &rmcp::model::CallToolResult) -> String {
             out.push_str(&text.text);
         }
     }
-    if out.is_empty() {
-        if let Some(ref v) = result.structured_content {
-            out = serde_json::to_string(v).unwrap_or_default();
-        }
+    if out.is_empty()
+        && let Some(ref v) = result.structured_content
+    {
+        out = serde_json::to_string(v).unwrap_or_default();
     }
     out
 }

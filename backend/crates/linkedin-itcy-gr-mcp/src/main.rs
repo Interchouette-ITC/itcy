@@ -10,9 +10,10 @@ use anyhow::Context;
 use itcy::paths::product_join;
 use itcy::sources::{SourceDb, SourceListFilter};
 use rmcp::{
+    ErrorData as McpError, ServerHandler, ServiceExt,
     handler::server::tool::ToolRouter,
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
-    tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt,
+    tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -324,15 +325,15 @@ impl ServerHandler for LinkedinGrMcp {
 }
 
 fn resolve_db_path() -> PathBuf {
-    if let Ok(p) = std::env::var("ITCY_STATE_DB") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Ok(p) = std::env::var("ITCY_STATE_DB")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
     }
-    if let Ok(p) = std::env::var("ITCY_CORPUS_DB") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Ok(p) = std::env::var("ITCY_CORPUS_DB")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
     }
     product_join("sql/runtime.db")
 }
@@ -342,11 +343,13 @@ async fn main() -> anyhow::Result<()> {
     itcy::logging::init_tracing_stderr("warn");
     let db = resolve_db_path();
     tracing::info!(path = %db.display(), "linkedin-itcy-GR opening corpus db");
-    let service = LinkedinGrMcp::new(db)
+    LinkedinGrMcp::new(db)
         .serve(rmcp::transport::stdio())
         .await
-        .context("start linkedin-itcy-GR MCP stdio server")?;
-    service.waiting().await.context("MCP server wait")?;
+        .context("start linkedin-itcy-GR MCP stdio server")?
+        .waiting()
+        .await
+        .context("MCP server wait")?;
     Ok(())
 }
 

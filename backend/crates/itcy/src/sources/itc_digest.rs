@@ -5,8 +5,8 @@
 
 use crate::bat::github::github_token_from_env_or_creds;
 use crate::sources::itc_catalog::{
-    digest_eligible, github_probe_target, load_itc_catalog, public_cite_for, site_cv, site_home,
-    site_news, ItcCatalogEntry,
+    ItcCatalogEntry, digest_eligible, github_probe_target, load_itc_catalog, public_cite_for,
+    site_cv, site_home, site_news,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::Deserialize;
@@ -109,33 +109,33 @@ async fn rank_one(
     let mut pushed_at = String::new();
     let mut weight = 6;
 
-    if let Some((owner, repo)) = github_probe_target(&entry.branch) {
-        if let Some(gh) = probe_repo(&owner, &repo, token).await {
-            if gh.private {
-                // Keep non-GitHub public cites (site / worker profile); never emit private URL.
-                if cite_url.contains("github.com/Interchouette-ITC/")
-                    && entry.branch != "itcy"
-                    && entry.branch != "interchouette"
-                {
-                    cite_url = if prefer_news {
-                        site_news().into()
-                    } else {
-                        site_home().into()
-                    };
-                }
-            } else if let Some(html) = gh.html_url.filter(|u| !u.is_empty()) {
-                // Prefer catalog public cite for itcy / site; else GitHub html_url.
-                if entry.branch != "itcy" && entry.branch != "interchouette" {
-                    cite_url = html;
-                }
+    if let Some((owner, repo)) = github_probe_target(&entry.branch)
+        && let Some(gh) = probe_repo(&owner, &repo, token).await
+    {
+        if gh.private {
+            // Keep non-GitHub public cites (site / worker profile); never emit private URL.
+            if cite_url.contains("github.com/Interchouette-ITC/")
+                && entry.branch != "itcy"
+                && entry.branch != "interchouette"
+            {
+                cite_url = if prefer_news {
+                    site_news().into()
+                } else {
+                    site_home().into()
+                };
             }
-            if let Some(d) = gh.description.filter(|s| !s.trim().is_empty()) {
-                blurb = d.trim().to_string();
+        } else if let Some(html) = gh.html_url.filter(|u| !u.is_empty()) {
+            // Prefer catalog public cite for itcy / site; else GitHub html_url.
+            if entry.branch != "itcy" && entry.branch != "interchouette" {
+                cite_url = html;
             }
-            if let Some(p) = gh.pushed_at {
-                pushed_at = p;
-                weight = 9;
-            }
+        }
+        if let Some(d) = gh.description.filter(|s| !s.trim().is_empty()) {
+            blurb = d.trim().to_string();
+        }
+        if let Some(p) = gh.pushed_at {
+            pushed_at = p;
+            weight = 9;
         }
     }
 
@@ -286,7 +286,11 @@ notes: Cite ONLY URLs listed in candidates. No press hubs. No LinkedIn. No priva
         blurb = ranked.blurb,
         cite = ranked.cite_url,
         title = ranked.title,
-        site = if prefer_news { site_news() } else { site_home() },
+        site = if prefer_news {
+            site_news()
+        } else {
+            site_home()
+        },
         cv_url = site_cv(),
         org = org_excerpt,
         worker = worker_excerpt,

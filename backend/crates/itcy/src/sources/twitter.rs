@@ -444,7 +444,8 @@ async fn search_recent(
         info!(query = %crate::sources::query_for_log(&q), "twitter: API search");
         let url = format!(
             "{TWITTER_API_V2_BASE}/tweets/search/recent?query={}&max_results={}&tweet.fields=created_at,text,entities",
-            urlencoding_lite(&q), hit_limit.max(10)
+            urlencoding_lite(&q),
+            hit_limit.max(10)
         );
         let resp = client
             .get(&url)

@@ -12,13 +12,13 @@
 //! `push`. Conversation-tab PR comments arrive as `issue_comment` (GitHub models PRs as issues).
 
 use crate::bat::github::{BatApproveWakeRoute, BatGithubConfig, GithubClient};
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::Json;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -117,10 +117,10 @@ impl GithubHookState {
             *guard = Some(snap);
         }
         if outcome == "ok" || outcome == "ignored" {
-            if outcome == "ok" {
-                if let Ok(mut guard) = self.delivery_warn.lock() {
-                    *guard = None;
-                }
+            if outcome == "ok"
+                && let Ok(mut guard) = self.delivery_warn.lock()
+            {
+                *guard = None;
             }
         } else {
             let msg = match outcome {
@@ -945,11 +945,10 @@ async fn try_promote_if_bat_green(
         PromotedShipChannel::X => ship_promoted_xpost(state, &promoted).await,
         PromotedShipChannel::LinkedIn => ship_promoted_post(state, &promoted).await,
     };
-    if ship_ok {
-        if let Ok(store) = crate::bat::store::DraftStore::open(state.state_db_path.as_str()) {
-            let _ = store.mark_status_from(&promoted.draft_id, "accepted", "published");
-            let _ = store.mark_status_from(&promoted.draft_id, "open", "published");
-        }
+    if ship_ok && let Ok(store) = crate::bat::store::DraftStore::open(state.state_db_path.as_str())
+    {
+        let _ = store.mark_status_from(&promoted.draft_id, "accepted", "published");
+        let _ = store.mark_status_from(&promoted.draft_id, "open", "published");
     }
     let dest = if promoted.post_id.starts_with("XPOST-") {
         tweet_posts_base.as_str()

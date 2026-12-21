@@ -155,14 +155,19 @@ mod tests {
 
     #[test]
     fn missing_profile_probe() {
-        std::env::set_var(
-            "ITCY_TWITTER_PROFILE_DIR",
-            "/tmp/itcy-twitter-vault-missing-xyz",
-        );
+        // SAFETY: test serializes env access; no other threads read these vars here.
+        unsafe {
+            std::env::set_var(
+                "ITCY_TWITTER_PROFILE_DIR",
+                "/tmp/itcy-twitter-vault-missing-xyz",
+            );
+        }
         let st = probe_twitter_vault();
         assert_eq!(st.mode, "missing");
         assert!(!st.ok);
-        std::env::remove_var("ITCY_TWITTER_PROFILE_DIR");
+        unsafe {
+            std::env::remove_var("ITCY_TWITTER_PROFILE_DIR");
+        }
     }
 
     #[test]
@@ -171,9 +176,14 @@ mod tests {
         if !gold.is_dir() {
             return;
         }
-        std::env::set_var("ITCY_TWITTER_PROFILE_DIR", gold.as_os_str());
+        // SAFETY: test serializes env access; no other threads read these vars here.
+        unsafe {
+            std::env::set_var("ITCY_TWITTER_PROFILE_DIR", gold.as_os_str());
+        }
         let st = probe_twitter_vault();
-        std::env::remove_var("ITCY_TWITTER_PROFILE_DIR");
+        unsafe {
+            std::env::remove_var("ITCY_TWITTER_PROFILE_DIR");
+        }
         // Live machine may be warm, locked, or cold; just ensure probe returns a mode.
         assert!(
             ["bearer", "warm", "locked", "cold", "missing"].contains(&st.mode.as_str()),

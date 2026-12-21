@@ -4,8 +4,8 @@
 //! Ollama local chat client (including OpenAI-style tools).
 
 use crate::llm::client::{
-    format_provider_http_error, sanitize_tool_arguments, LlmClient, LlmError, LlmMessage,
-    LlmResponse, LlmRole, LlmToolCall, LlmToolDef, LlmUsage,
+    LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolCall, LlmToolDef, LlmUsage,
+    format_provider_http_error, sanitize_tool_arguments,
 };
 use async_trait::async_trait;
 use reqwest::Client;
@@ -392,10 +392,10 @@ fn build_body(
         "keep_alive": keep_alive_json(),
         "options": options_json(),
     });
-    if let Some(tools) = tools {
-        if !tools.is_empty() {
-            body["tools"] = JsonValue::Array(tools_json(tools));
-        }
+    if let Some(tools) = tools
+        && !tools.is_empty()
+    {
+        body["tools"] = JsonValue::Array(tools_json(tools));
     }
     body
 }

@@ -9,13 +9,13 @@ use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::prompts::{
-    tweet_pack_note, tweet_user_message, AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_SYSTEM_CORE,
-    WHO_IS_WHO,
+    AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_SYSTEM_CORE, WHO_IS_WHO, tweet_pack_note,
+    tweet_user_message,
 };
 use crate::sources::embed::EmbedClient;
 use crate::sources::rag::{
-    begin_load_session_dir, checkpoint_building_pack, end_session_best_effort,
-    resolve_session_draft_id, run_load_phase, GroundedDraft, RagError,
+    GroundedDraft, RagError, begin_load_session_dir, checkpoint_building_pack,
+    end_session_best_effort, resolve_session_draft_id, run_load_phase,
 };
 use crate::sources::tweet_footer::{
     aerate_tweet_commentary, compose_tweet_message, ensure_tweet_cite_line, extract_brief_cite,
@@ -28,8 +28,7 @@ use crate::tools::ItcyTools;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
-const TWEET_SCRUB_RETRY_NOTE: &str =
-    "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite. \
+const TWEET_SCRUB_RETRY_NOTE: &str = "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite. \
 Do not paste the brief opening. Forbidden: not-just / not-about contrast lines \
 (\"It's not just X, it's Y\"). 3-4 aerated beats with 2-3 unique emoji.";
 
@@ -242,7 +241,54 @@ async fn run_tweet_phase(
     tools: Option<&ItcyTools>,
 ) -> Result<(String, CompletionTrace), RagError> {
     crate::sources::rag::log_pipeline_banner("TWEET (writer)");
-    let base = TweetWriterCtx {
+    let (content, mut trace) = {
+        let ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: None,
+        };
+        complete_tweet_writer(&ctx).await?
+    };
+    let mut result = {
+        let ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: None,
+        };
+        finalize_or_fit_tweet(&content, &ctx)
+    };
+    for attempt in 2..=TWEET_WRITER_ATTEMPTS {
+        let Err(err) = &result else { break };
+        warn!(error = %err, attempt, "load_tweet: writer output rejected; retrying writer");
+        let retry_note = format!(
+            "{TWEET_SCRUB_RETRY_NOTE}\nPrevious attempt rejected: {err}. Rewrite shorter complete sentences. Maximum two tweets of 280 weighted characters each, including handles, hashtags and URLs. Never clip a sentence."
+        );
+        let retry_ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: Some(&retry_note),
+        };
+        let (retry_content, retry_trace) = complete_tweet_writer(&retry_ctx).await?;
+        trace = trace.clone().accumulate(&retry_trace);
+        result = finalize_or_fit_tweet(&retry_content, &retry_ctx);
+    }
+    let mut body = result?;
+    let ctx = TweetWriterCtx {
         router,
         subject,
         research_pack,
@@ -252,23 +298,8 @@ async fn run_tweet_phase(
         tools,
         extra_pack_note: None,
     };
-    let (content, mut trace) = complete_tweet_writer(&base).await?;
-    let mut result = finalize_or_fit_tweet(&content, &base);
-    for attempt in 2..=TWEET_WRITER_ATTEMPTS {
-        let Err(err) = &result else { break };
-        warn!(error = %err, attempt, "load_tweet: writer output rejected; retrying writer");
-        let retry_note = format!("{TWEET_SCRUB_RETRY_NOTE}\nPrevious attempt rejected: {err}. Rewrite shorter complete sentences. Maximum two tweets of 280 weighted characters each, including handles, hashtags and URLs. Never clip a sentence.");
-        let retry_ctx = TweetWriterCtx {
-            extra_pack_note: Some(&retry_note),
-            ..base
-        };
-        let (retry_content, retry_trace) = complete_tweet_writer(&retry_ctx).await?;
-        trace = trace.clone().accumulate(&retry_trace);
-        result = finalize_or_fit_tweet(&retry_content, &retry_ctx);
-    }
-    let mut body = result?;
-    body = enforce_required_quotes_on_tweet(&base, subject, body, &mut trace).await?;
-    body = finalize_or_fit_tweet(&body, &base)?;
+    body = enforce_required_quotes_on_tweet(&ctx, subject, body, &mut trace).await?;
+    body = finalize_or_fit_tweet(&body, &ctx)?;
     Ok((body, trace))
 }
 
@@ -295,17 +326,17 @@ fn finalize_or_fit_tweet(content: &str, ctx: &TweetWriterCtx<'_>) -> Result<Stri
     let Ok(scrubbed) = finalize_tweet_writer_body(content, ctx.subject) else {
         return Err(err);
     };
-    match fit_tweet_by_dropping_sentences(&scrubbed, |c| finalize_tweet_candidate(c, ctx).is_ok()) {
-        Some(fitted) => {
-            info!(
-                before = scrubbed.chars().count(),
-                after = fitted.chars().count(),
-                "load_tweet: dropped whole sentences to fit two posts"
-            );
-            finalize_tweet_candidate(&fitted, ctx)
-        }
-        None => Err(err),
-    }
+    let Some(fitted) =
+        fit_tweet_by_dropping_sentences(&scrubbed, |c| finalize_tweet_candidate(c, ctx).is_ok())
+    else {
+        return Err(err);
+    };
+    info!(
+        before = scrubbed.chars().count(),
+        after = fitted.chars().count(),
+        "load_tweet: dropped whole sentences to fit two posts"
+    );
+    finalize_tweet_candidate(&fitted, ctx)
 }
 
 /// Drops whole sentences (never clips one) until `fits`. The opening sentence, hashtag lines
@@ -432,15 +463,15 @@ async fn complete_tweet_writer(
         .await
     {
         Ok((response, trace)) => {
-            if let Some(dir) = ctx.session_dir {
-                if let Err(e) = append_tweet_writer_response(
+            if let Some(dir) = ctx.session_dir
+                && let Err(e) = append_tweet_writer_response(
                     dir,
                     &trace,
                     &response.finish_reason,
                     &response.message.content,
-                ) {
-                    warn!(error = %e, dir = %dir.display(), "load_tweet: could not record writer response");
-                }
+                )
+            {
+                warn!(error = %e, dir = %dir.display(), "load_tweet: could not record writer response");
             }
             Ok((response.message.content, trace))
         }
@@ -896,8 +927,7 @@ MSR/AzSRG just open-sourced nvx (), a uVM so stripped down, it's a minimalist AI
 
     #[test]
     fn scrub_and_validate_rejects_not_just_speed_one_liner() {
-        let raw =
-            "Pydantic Monty is a minimal interpreter in Rust, built for AI, not just speed.\n\n\
+        let raw = "Pydantic Monty is a minimal interpreter in Rust, built for AI, not just speed.\n\n\
 #Rust #AI #Security #Python";
         let err = scrub_and_validate_tweet_body(raw).unwrap_err();
         let msg = err.to_string();

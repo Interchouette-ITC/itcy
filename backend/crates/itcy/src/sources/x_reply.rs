@@ -6,10 +6,10 @@
 use crate::llm::client::LlmMessage;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::llm::sanitize::sanitize_itcy_text;
-use crate::prompts::{tweet_reply_user_message, TWEET_REPLY_SYSTEM_CORE};
-use crate::publish::{ship_x_post, XPublishRequest};
+use crate::prompts::{TWEET_REPLY_SYSTEM_CORE, tweet_reply_user_message};
+use crate::publish::{XPublishRequest, ship_x_post};
 use crate::sources::linkedin_comment::{ensure_one_emoji, reply_echoes_parent};
-use crate::sources::tweet_thread::{fits_x_limit, x_weighted_len, X_CHAR_LIMIT};
+use crate::sources::tweet_thread::{X_CHAR_LIMIT, fits_x_limit, x_weighted_len};
 use crate::sources::twitter::{TwitterTool, TwitterToolError};
 use crate::sources::url_hygiene::{is_x_status_url, x_status_id};
 use serde::Deserialize;
@@ -305,7 +305,9 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
             Ok(()) => return Ok((reply, trace)),
             Err(error) => {
                 info!(attempt, reason = %error, "x_reply: draft rejected");
-                feedback = format!("\n\n{error} Correct the reply while preserving the main point. Output only the reply, not the disclosure.");
+                feedback = format!(
+                    "\n\n{error} Correct the reply while preserving the main point. Output only the reply, not the disclosure."
+                );
             }
         }
     }
@@ -545,13 +547,15 @@ mod tests {
         .unwrap();
         assert_eq!(reply, "A fresh idea for builders. 🦉");
         assert!(client.1.lock().unwrap()[1].contains("including AI disclosure"));
-        assert!(validate_x_reply_with_disclosure(
-            &reply,
-            &format!("reply-comment/x | {}", trace.model_label()),
-            trace.prompt_tokens,
-            trace.completion_tokens
-        )
-        .is_ok());
+        assert!(
+            validate_x_reply_with_disclosure(
+                &reply,
+                &format!("reply-comment/x | {}", trace.model_label()),
+                trace.prompt_tokens,
+                trace.completion_tokens
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]

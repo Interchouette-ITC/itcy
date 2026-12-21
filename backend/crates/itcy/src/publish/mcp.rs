@@ -8,7 +8,7 @@
 
 use super::{PublishError, PublishMode, PublishRequest, PublishResult, Publisher};
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_MCP_URL: &str = "http://127.0.0.1:4780/mcp";
@@ -360,11 +360,7 @@ fn extract_post_id(tool_text: &str) -> Option<String> {
     let marker = "Post ID:";
     let rest = tool_text.split(marker).nth(1)?;
     let id = rest.split_whitespace().next()?.trim().to_string();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    if id.is_empty() { None } else { Some(id) }
 }
 
 /// Drop Slack operator chrome from a draft/post body before `LinkedIn` ship.

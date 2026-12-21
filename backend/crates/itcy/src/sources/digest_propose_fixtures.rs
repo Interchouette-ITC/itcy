@@ -3,24 +3,20 @@
 
 //! Transcript-exact fixtures for `/propose_draft` regression tests (Cases A-E).
 
-use crate::sources::digest::{digest_propose_brief, DigestItem};
+use crate::sources::digest::{DigestItem, digest_propose_brief};
 
-pub const FIXTURE_A_BAD_BODY: &str =
-    "A supply chain attack on Rust crates is putting build-time malware \
+pub const FIXTURE_A_BAD_BODY: &str = "A supply chain attack on Rust crates is putting build-time malware \
 into developer machines. The Rust Language Server Protocol (LSP) tools like Rust Analyzer are a \
 major attack vector with 245 million downloads at risk.";
 
-pub const FIXTURE_B_BAD_BODY: &str =
-    "OxiSH is a memory-safe SSH server project built in Rust as an \
+pub const FIXTURE_B_BAD_BODY: &str = "OxiSH is a memory-safe SSH server project built in Rust as an \
 alternative to OpenSSH. The OpenSSH ecosystem needs careful review when new SSH server projects \
 land in the forge.";
 
-pub const FIXTURE_C_BAD_BODY: &str =
-    "The corpus search returned hits. I will write a warm LinkedIn-style \
+pub const FIXTURE_C_BAD_BODY: &str = "The corpus search returned hits. I will write a warm LinkedIn-style \
 commentary about aws-bench based on what I know from the operator subject.";
 
-pub const FIXTURE_D_BAD_BODY: &str =
-    "The article from InfoWorld highlights a growing concern around Anthropic's Opus language model \
+pub const FIXTURE_D_BAD_BODY: &str = "The article from InfoWorld highlights a growing concern around Anthropic's Opus language model \
 and its potential impact on AI coding workflows.";
 
 #[must_use]
@@ -78,11 +74,9 @@ pub fn fixture_d_item() -> DigestItem {
     }
 }
 
-pub const FIXTURE_E_LEDE: &str =
-    "DoorDash has moved engineering agent workloads from developer laptops to its Flux cloud platform.";
+pub const FIXTURE_E_LEDE: &str = "DoorDash has moved engineering agent workloads from developer laptops to its Flux cloud platform.";
 
-pub const FIXTURE_E_GOOD_BODY: &str =
-    "DoorDash has moved engineering agent workloads from developer laptops to its Flux cloud platform. \
+pub const FIXTURE_E_GOOD_BODY: &str = "DoorDash has moved engineering agent workloads from developer laptops to its Flux cloud platform. \
 The platform automated 130,000 engineering tasks in one month and supports more than 25,000 automated \
 code reviews weekly. Flux uses isolated Firecracker microVMs, an MCP gateway, reusable playbooks, \
 and multiple invocation surfaces to run agent workflows with scoped access and centralized auditing. \
@@ -91,8 +85,7 @@ and audit trails beat laptop sprawl when review volume scales. 🦀 I'm watching
 access change the cost curve before the next incident postmortem. 🦉";
 
 /// DRAFT-20260901-000139 wall text before `LinkedIn` aeration (single blob).
-pub const FIXTURE_E_WALL_BODY: &str =
-    "By centralizing agent workloads, DoorDash has transformed repetitive, error-prone manual tasks into a streamlined, audit-ready process. \
+pub const FIXTURE_E_WALL_BODY: &str = "By centralizing agent workloads, DoorDash has transformed repetitive, error-prone manual tasks into a streamlined, audit-ready process. \
 The numbers speak for themselves: 130K tasks automated in a single month, 25K code reviews weekly. \
 🔧 Flux's use of Firecracker microVMs and scoped access ensures that each workflow runs in isolation, reducing security risks and improving compliance. \
 The MCP gateway and reusable playbooks add layers of control and consistency. \
@@ -191,13 +184,17 @@ mod tests {
 
     #[test]
     fn fixture_bad_bodies_match_transcript_snippets() {
-        assert!(FIXTURE_A_BAD_BODY
-            .to_ascii_lowercase()
-            .contains("supply chain"));
+        assert!(
+            FIXTURE_A_BAD_BODY
+                .to_ascii_lowercase()
+                .contains("supply chain")
+        );
         assert!(FIXTURE_B_BAD_BODY.to_ascii_lowercase().contains("oxish"));
-        assert!(FIXTURE_C_BAD_BODY
-            .to_ascii_lowercase()
-            .contains("corpus search returned"));
+        assert!(
+            FIXTURE_C_BAD_BODY
+                .to_ascii_lowercase()
+                .contains("corpus search returned")
+        );
         assert!(FIXTURE_D_BAD_BODY.contains("InfoWorld"));
         assert!(!FIXTURE_D_BAD_BODY.contains("@infoworld"));
     }

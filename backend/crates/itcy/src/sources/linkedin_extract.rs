@@ -112,10 +112,10 @@ pub fn extract_linkedin_public_post(html: &str) -> LinkedInExtract {
 
     let full = collapse(&html_to_text(html));
     // Repost / post card: trim leading join chrome; keep original under "reposted this".
-    if let Some(trimmed) = trim_leading_guest_chrome(&full) {
-        if non_empty(&trimmed) {
-            return accept(trimmed.chars().take(2000).collect(), "trimmed_full");
-        }
+    if let Some(trimmed) = trim_leading_guest_chrome(&full)
+        && non_empty(&trimmed)
+    {
+        return accept(trimmed.chars().take(2000).collect(), "trimmed_full");
     }
     if non_empty(&full) && !looks_like_guest_chrome(&full) {
         return accept(full, "full_html_text");

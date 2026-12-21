@@ -3,7 +3,7 @@
 
 //! Public URL ingest (HTTP first; optional public Playwright enrichment).
 
-use crate::sources::embed::{default_embed_model, EmbedClient};
+use crate::sources::embed::{EmbedClient, default_embed_model};
 use crate::sources::export::chunk_text;
 use crate::sources::html::{content_preview, extract_page_text, html_to_text, infer_subject};
 use crate::sources::store::{InsertSource, SourceDb};
@@ -165,17 +165,17 @@ impl HttpPageFetcher {
         if status.is_success() {
             return Ok(body);
         }
-        if status == reqwest::StatusCode::NOT_FOUND {
-            if let Some(alt) = crate::sources::url_hygiene::ingest_trailing_slash_variant(url) {
-                let (status2, body2) = self.get_text(&alt).await?;
-                if status2.is_success() {
-                    info!(
-                        url = %url,
-                        alt = %alt,
-                        "ingest: 404 without trailing slash; retried ok"
-                    );
-                    return Ok(body2);
-                }
+        if status == reqwest::StatusCode::NOT_FOUND
+            && let Some(alt) = crate::sources::url_hygiene::ingest_trailing_slash_variant(url)
+        {
+            let (status2, body2) = self.get_text(&alt).await?;
+            if status2.is_success() {
+                info!(
+                    url = %url,
+                    alt = %alt,
+                    "ingest: 404 without trailing slash; retried ok"
+                );
+                return Ok(body2);
             }
         }
         Err(IngestError::Fetch(format_http_status(status)))
@@ -818,8 +818,8 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_retries_trailing_slash_after_404() {
-        use axum::routing::get;
         use axum::Router;
+        use axum::routing::get;
         use std::net::SocketAddr;
 
         let body = format!(
@@ -862,8 +862,8 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_404_without_slash_variant_stays_404() {
-        use axum::routing::get;
         use axum::Router;
+        use axum::routing::get;
         use std::net::SocketAddr;
 
         let app = Router::new().route(

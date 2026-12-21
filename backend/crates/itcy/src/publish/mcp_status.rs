@@ -110,10 +110,15 @@ mod tests {
 
     #[test]
     fn probe_returns_detail_when_down() {
-        std::env::set_var("ITCY_LINKEDIN_MCP_URL", "http://127.0.0.1:1/mcp");
+        // SAFETY: test serializes env access; no other threads read these vars here.
+        unsafe {
+            std::env::set_var("ITCY_LINKEDIN_MCP_URL", "http://127.0.0.1:1/mcp");
+        }
         let st = probe_linkedin_mcp();
         assert!(!st.ok);
         assert!(st.detail.contains("down"));
-        std::env::remove_var("ITCY_LINKEDIN_MCP_URL");
+        unsafe {
+            std::env::remove_var("ITCY_LINKEDIN_MCP_URL");
+        }
     }
 }

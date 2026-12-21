@@ -3,7 +3,7 @@
 
 //! Cross-provider failover router.
 
-use crate::llm::agent::{chat_with_tools, ToolProvider, DEFAULT_MAX_TOOL_ROUNDS};
+use crate::llm::agent::{DEFAULT_MAX_TOOL_ROUNDS, ToolProvider, chat_with_tools};
 use crate::llm::client::{CompletionTrace, LlmClient, LlmError, LlmMessage, LlmResponse};
 use std::collections::HashMap;
 use std::sync::Arc;

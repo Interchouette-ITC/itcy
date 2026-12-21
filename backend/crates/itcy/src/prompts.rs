@@ -443,13 +443,17 @@ mod tests {
         assert!(TWEET_SYSTEM_CORE.to_ascii_lowercase().contains("x account"));
         assert!(TWEET_SYSTEM_CORE.contains("X SURFACE"));
         assert!(TWEET_SYSTEM_CORE.to_ascii_lowercase().contains("override"));
-        assert!(TWEET_REWORK_SYSTEM_CORE
-            .to_ascii_lowercase()
-            .contains("copy-edit"));
+        assert!(
+            TWEET_REWORK_SYSTEM_CORE
+                .to_ascii_lowercase()
+                .contains("copy-edit")
+        );
         assert!(TWEET_SYSTEM_CORE.contains("280"));
-        assert!(TWEET_SYSTEM_CORE
-            .to_ascii_lowercase()
-            .contains("blank line"));
+        assert!(
+            TWEET_SYSTEM_CORE
+                .to_ascii_lowercase()
+                .contains("blank line")
+        );
         assert!(
             TWEET_SYSTEM_CORE.contains("publisher page or X status")
                 || TWEET_SYSTEM_CORE.to_ascii_lowercase().contains("quote")
@@ -485,9 +489,11 @@ mod tests {
         assert!(TWEET_FARCE_SYSTEM_CORE.contains("@grok"));
         assert!(TWEET_FARCE_SYSTEM_CORE.contains("@cursor_ai"));
         assert!(TWEET_FARCE_SYSTEM_CORE.contains("@elonmusk"));
-        assert!(TWEET_FARCE_SYSTEM_CORE
-            .to_ascii_lowercase()
-            .contains("farce"));
+        assert!(
+            TWEET_FARCE_SYSTEM_CORE
+                .to_ascii_lowercase()
+                .contains("farce")
+        );
         assert!(FREEFORM_SYSTEM_CORE.contains("runtime only"));
         assert!(AI_CMO.contains("AI CMO"));
         assert!(AI_CMO.contains('🦉') && AI_CMO.contains('🦀'));

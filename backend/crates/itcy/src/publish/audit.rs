@@ -6,7 +6,7 @@
 use crate::publish::{PublishError, PublishMode, PublishRequest, PublishResult};
 use crate::sqlite::open_configured;
 use chrono::Local;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use thiserror::Error;
@@ -113,12 +113,12 @@ impl PublishAuditStore {
     ///
     /// Returns [`PublishAuditError::Open`] on `SQLite` open failure, or [`PublishAuditError::Other`] for insert failure.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PublishAuditError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    PublishAuditError::Other(format!("create parent {}: {e}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                PublishAuditError::Other(format!("create parent {}: {e}", parent.display()))
+            })?;
         }
         let conn = open_configured(path.as_ref())?;
         let store = Self { conn };
@@ -397,14 +397,18 @@ mod tests {
                 &PublishError::Other("later unrelated failure".into()),
             ))
             .unwrap();
-        assert!(store
-            .unresolved_x_partial("XPOST-1", "TWEET-1")
-            .unwrap()
-            .is_some());
-        assert!(store
-            .unresolved_x_partial("XPOST-2", "TWEET-2")
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .unresolved_x_partial("XPOST-1", "TWEET-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .unresolved_x_partial("XPOST-2", "TWEET-2")
+                .unwrap()
+                .is_none()
+        );
         let result = PublishResult {
             mode: PublishMode::Playground,
             linkedin_urn: Some("mock".into()),
@@ -414,14 +418,18 @@ mod tests {
         store
             .insert(&PublishAuditWrite::from_ok(&request, &result))
             .unwrap();
-        assert!(store
-            .unresolved_x_partial("XPOST-1", "TWEET-1")
-            .unwrap()
-            .is_some());
-        assert!(store
-            .latest_x_success("XPOST-1", "TWEET-1")
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .unresolved_x_partial("XPOST-1", "TWEET-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .latest_x_success("XPOST-1", "TWEET-1")
+                .unwrap()
+                .is_none()
+        );
         let recovered = PublishResult {
             mode: PublishMode::Production,
             ..result
@@ -433,10 +441,12 @@ mod tests {
         store
             .insert(&PublishAuditWrite::from_ok(&alternate, &recovered))
             .unwrap();
-        assert!(store
-            .unresolved_x_partial("XPOST-1", "TWEET-1")
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .unresolved_x_partial("XPOST-1", "TWEET-1")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             store
                 .latest_x_success("XPOST-1", "TWEET-1")
@@ -475,10 +485,12 @@ mod tests {
             .expect("query")
             .expect("row");
         assert_eq!(by_pr.draft_id.as_deref(), Some("XPOST-20260902-000107"));
-        assert!(store
-            .latest_ok(Some("OTHER"), Some(999))
-            .expect("q")
-            .is_none());
+        assert!(
+            store
+                .latest_ok(Some("OTHER"), Some(999))
+                .expect("q")
+                .is_none()
+        );
     }
 
     #[test]

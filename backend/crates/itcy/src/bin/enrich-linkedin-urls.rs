@@ -14,9 +14,9 @@
 use anyhow::Context;
 use itcy::logging::init_tracing_stderr;
 use itcy::sources::{
-    build_embed_client, default_probe_url, drip_delay, enrich_one, prepare_enrich_db,
-    probe_tor_linkedin, resolve_scrape_cache_path, EnrichStep, PidLock, ScrapeCache, SourceDb,
-    TorSocksFetcher, DEFAULT_SCRAPE_CACHE_DB, DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS,
+    DEFAULT_SCRAPE_CACHE_DB, DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS, EnrichStep, PidLock,
+    ScrapeCache, SourceDb, TorSocksFetcher, build_embed_client, default_probe_url, drip_delay,
+    enrich_one, prepare_enrich_db, probe_tor_linkedin, resolve_scrape_cache_path,
 };
 use std::env;
 use std::fs;

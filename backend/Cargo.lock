@@ -1043,12 +1043,13 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.40.0"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlite-wasm-rs",
  "vcpkg",
 ]
 
@@ -1625,9 +1626,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.42.0"
+version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4edff0039f148731aee2fd80f76dbfeb12d204ab3d1c544838d34e02151049b"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
 dependencies = [
  "bitflags",
  "fallible-iterator",
@@ -1635,7 +1636,6 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
- "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -1999,9 +1999,9 @@ dependencies = [
 
 [[package]]
 name = "sqlite-wasm-rs"
-version = "0.6.3"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
  "rsqlite-vfs",
@@ -2389,9 +2389,9 @@ dependencies = [
 
 [[package]]
 name = "twitter-text"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c3ff6228013136fbe9fdcae2157979fe41bd85bbf2c67d2530b8005ab93bc85"
+checksum = "3935629c9ca40a2f16fa7ec1a4abd9c169674807e734e16f9d295b5cb686162d"
 dependencies = [
  "emojis",
  "idna",
@@ -2407,9 +2407,9 @@ dependencies = [
 
 [[package]]
 name = "twitter_text_config"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756a434126850a38fcfc747e8ac18841a5a67254d2cd0cd31cf79cd40930fab7"
+checksum = "974c33f14ccb9455bf0e7175d99baf80c52f65b1c7a22b0eececc2af2a6f12e7"
 dependencies = [
  "serde",
  "serde_derive",
@@ -2418,9 +2418,9 @@ dependencies = [
 
 [[package]]
 name = "twitter_text_parser"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0368256e0e814780df1755abcc6f9cf24c1cc75192bad088f8c0f2abf4d9c7e"
+checksum = "22c36c7f546cc17b9a2a0e36542c1eed215cb737864b804040e31eaf5a026c49"
 dependencies = [
  "pest",
  "pest_derive",

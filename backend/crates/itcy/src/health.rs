@@ -3,20 +3,20 @@
 
 //! HTTP health + runtime status + GitHub webhook + local E2E inject routes.
 
-use crate::hooks::{hooks_github_wake, BatWakeSnapshot, GithubDeliverySnapshot, GithubHookState};
-use crate::llm::router::TaskKind;
+use crate::hooks::{BatWakeSnapshot, GithubDeliverySnapshot, GithubHookState, hooks_github_wake};
 use crate::llm::FailoverRouter;
-use crate::publish::{probe_linkedin_mcp, LinkedInMcpStatus};
+use crate::llm::router::TaskKind;
+use crate::publish::{LinkedInMcpStatus, probe_linkedin_mcp};
 use crate::slack::SlackRuntime;
 use crate::sources::{
-    probe_tor_listen, probe_twitter_vault, read_enrich_side_signals, EnrichStatusCounts, SourceDb,
-    TorListenStatus, TwitterVaultStatus,
+    EnrichStatusCounts, SourceDb, TorListenStatus, TwitterVaultStatus, probe_tor_listen,
+    probe_twitter_vault, read_enrich_side_signals,
 };
+use axum::Json;
+use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::Json;
-use axum::Router;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -99,15 +99,14 @@ impl EnrichStatusSnapshot {
 
 /// Load enrich snapshot from Slack's open DB, else open `state_db_path` briefly.
 fn load_enrich_snapshot(state: &AppState) -> Option<EnrichStatusSnapshot> {
-    if let Some(op) = &state.operator {
-        if let Ok(db) = op.sources.lock() {
-            if let Ok(counts) = db.enrich_status_counts() {
-                return Some(EnrichStatusSnapshot::from_counts(
-                    counts,
-                    &op.config.state_db_path,
-                ));
-            }
-        }
+    if let Some(op) = &state.operator
+        && let Ok(db) = op.sources.lock()
+        && let Ok(counts) = db.enrich_status_counts()
+    {
+        return Some(EnrichStatusSnapshot::from_counts(
+            counts,
+            &op.config.state_db_path,
+        ));
     }
     let path = Path::new(state.github_hooks.state_db_path.as_str());
     if !path.exists() {
@@ -553,6 +552,7 @@ mod tests {
             .github_hooks
             .with_ship_context(db_path.to_string_lossy().into(), "playground".into());
         let st = RuntimeStatus::from_state(&state);
+        drop(state);
         let enrich = st.enrich.expect("enrich present");
         assert_eq!(enrich.pending, 1);
         assert_eq!(enrich.queue_remaining, 1);
@@ -566,11 +566,13 @@ mod tests {
     async fn e2e_publish_playground_ok() {
         let dir = tempfile::TempDir::new().unwrap();
         let db = dir.path().join("p.db");
-        let mut state = AppState::empty();
-        state.github_hooks = state
-            .github_hooks
-            .with_ship_context(db.to_string_lossy().into(), "production".into());
-        let app = router(state);
+        let app = {
+            let mut state = AppState::empty();
+            state.github_hooks = state
+                .github_hooks
+                .with_ship_context(db.to_string_lossy().into(), "production".into());
+            router(state)
+        };
         let response = app
             .oneshot(
                 Request::builder()

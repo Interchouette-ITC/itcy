@@ -3,12 +3,12 @@
 
 //! Model-backed runtime chat using last-N memory + failover router + tools.
 
+use crate::llm::LlmError;
 use crate::llm::agent::ToolProvider;
 use crate::llm::client::LlmMessage;
 use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::{strip_trailing_disclosures, with_disclosure};
 use crate::llm::router::{FailoverRouter, TaskKind};
-use crate::llm::LlmError;
 use crate::memory::StoredMessage;
 use crate::slack::commands::normalize_user_text;
 

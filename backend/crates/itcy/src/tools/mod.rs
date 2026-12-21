@@ -9,14 +9,14 @@ mod draft;
 mod serp;
 mod session;
 
-pub use browse::{resolve_host_browser_cmd, HostBrowser};
+pub use browse::{HostBrowser, resolve_host_browser_cmd};
 pub use corpus::CorpusSearch;
 pub use draft::{
     format_stored_draft_status, lookup_draft_status, operator_draft_status_reply,
     parse_draft_id_arg,
 };
 pub use serp::publisher_urls_from_tool_result;
-pub use session::{draft_writer_policy, ResearchSession, ToolPolicy};
+pub use session::{ResearchSession, ToolPolicy, draft_writer_policy};
 
 use crate::llm::agent::ToolProvider;
 use crate::llm::client::{LlmError, LlmToolDef};
@@ -128,10 +128,10 @@ impl ItcyTools {
         draft_id: &str,
     ) -> Result<PathBuf, LlmError> {
         let mut guard = self.session.lock().await;
-        if let Some(ref s) = *guard {
-            if s.draft_id == draft_id {
-                return Ok(s.root.clone());
-            }
+        if let Some(ref s) = *guard
+            && s.draft_id == draft_id
+        {
+            return Ok(s.root.clone());
         }
         if let Some(s) = guard.take() {
             s.finish("research session superseded by the next draft");
@@ -286,16 +286,17 @@ impl ItcyTools {
     /// Returns an [`LlmError`] variant for provider, tool, or empty-content failure.
     pub async fn warmup_browse(&self) -> Result<(), LlmError> {
         self.ensure_playwright().await?;
-        let mcp = {
+        let Some(mcp) = ({
             let guard = self.host_browser.lock().await;
             guard.as_ref().cloned()
-        };
-        let Some(mcp) = mcp else {
+        }) else {
             return Err(LlmError::ToolProvider(
                 "host browser failed to start during warmup".into(),
             ));
         };
-        mcp.warmup().await
+        let warmed = mcp.warmup().await;
+        drop(mcp);
+        warmed
     }
 
     async fn browse_url(&self, arguments: &str) -> Result<String, LlmError> {
@@ -309,16 +310,17 @@ impl ItcyTools {
             let guard = self.session.lock().await;
             guard.as_ref().map(|s| s.next_step_dir("browse"))
         };
-        let mcp = {
+        let Some(mcp) = ({
             let guard = self.host_browser.lock().await;
             guard.as_ref().cloned()
-        };
-        let Some(mcp) = mcp else {
+        }) else {
             return Err(LlmError::ToolProvider(
                 "host browser failed to start".into(),
             ));
         };
-        match mcp.browse_url(&url, step_dir.as_deref()).await {
+        let browse = mcp.browse_url(&url, step_dir.as_deref()).await;
+        drop(mcp);
+        match browse {
             Ok(out) => {
                 if let Some(dir) = step_dir.as_ref() {
                     let _ = std::fs::write(dir.join("tool_result.txt"), &out);
@@ -365,14 +367,15 @@ browse_url those (or write). Do not search the same subject again."
         }
         {
             let sess = self.session.lock().await;
-            if let Some(ref s) = *sess {
-                if policy.require_browse_before_research && s.last_search_had_extracted() {
-                    return Err(LlmError::ToolProvider(
-                        "web_search refused: previous search already returned EXTRACTED links. \
+            if let Some(ref s) = *sess
+                && policy.require_browse_before_research
+                && s.last_search_had_extracted()
+            {
+                return Err(LlmError::ToolProvider(
+                    "web_search refused: previous search already returned EXTRACTED links. \
 Call browse_url on an on-topic publisher link before searching again."
-                            .into(),
-                    ));
-                }
+                        .into(),
+                ));
             }
         }
         self.ensure_playwright().await?;
@@ -380,16 +383,17 @@ Call browse_url on an on-topic publisher link before searching again."
             let guard = self.session.lock().await;
             guard.as_ref().map(|s| s.next_step_dir("web_search"))
         };
-        let mcp = {
+        let Some(mcp) = ({
             let guard = self.host_browser.lock().await;
             guard.as_ref().cloned()
-        };
-        let Some(mcp) = mcp else {
+        }) else {
             return Err(LlmError::ToolProvider(
                 "host browser failed to start".into(),
             ));
         };
-        match mcp.web_search(&query, step_dir.as_deref()).await {
+        let search = mcp.web_search(&query, step_dir.as_deref()).await;
+        drop(mcp);
+        match search {
             Ok(out) => {
                 let had = out.contains("url=https://")
                     && (out.contains("[other-publisher]")
@@ -725,13 +729,16 @@ mod tests {
         assert_eq!(draft, draft_id);
         assert_eq!(tweet, other_tweet_id);
         draft_tools.end_research_session("done").await;
+        drop(draft_tools);
         assert_eq!(
             tweet_tools.session_draft_id().await.as_deref(),
             Some(other_tweet_id)
         );
         assert_eq!(tools.session_draft_id().await.as_deref(), Some(tweet_id));
         tweet_tools.end_research_session("done").await;
+        drop(tweet_tools);
         tools.end_research_session("done").await;
+        drop(tools);
     }
 
     #[tokio::test]
@@ -765,6 +772,7 @@ mod tests {
         assert_eq!(tools.session_draft_id().await.as_deref(), Some(draft_id));
         assert!(tools.policy.lock().await.allow_web_search);
         tools.end_research_session("done").await;
+        drop(tools);
     }
 
     #[test]
@@ -834,15 +842,19 @@ mod tests {
     fn browse_off_pack_refused_when_allowlist_set() {
         let pack = vec!["https://epage.github.io/blog/2026/08/cargo-vision".to_string()];
         assert!(refuse_browse_off_pack(pack[0].as_str(), &pack).is_ok());
-        assert!(refuse_browse_off_pack(
-            "https://www.knapp.com/en/insights/blog/ai-trends-logistics-2026/",
-            &pack
-        )
-        .is_err());
-        assert!(refuse_browse_off_pack(
-            "https://www.knapp.com/en/insights/blog/ai-trends-logistics-2026/",
-            &[]
-        )
-        .is_ok());
+        assert!(
+            refuse_browse_off_pack(
+                "https://www.knapp.com/en/insights/blog/ai-trends-logistics-2026/",
+                &pack
+            )
+            .is_err()
+        );
+        assert!(
+            refuse_browse_off_pack(
+                "https://www.knapp.com/en/insights/blog/ai-trends-logistics-2026/",
+                &[]
+            )
+            .is_ok()
+        );
     }
 }

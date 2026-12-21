@@ -4,7 +4,7 @@
 //! Daily subject digest store + builder (live hubs + Twitter tool).
 
 use crate::sources::ingest::{HttpPageFetcher, HttpThenPublicPlaywright, PageFetcher};
-use crate::sources::live_sites::{load_live_sites, LiveSite};
+use crate::sources::live_sites::{LiveSite, load_live_sites};
 use crate::sources::twitter::{TwitterHit, TwitterTool};
 use crate::sqlite::open_configured;
 use chrono::{Days, Local, NaiveDate};
@@ -105,15 +105,15 @@ pub fn digest_propose_brief(it: &DigestItem) -> (String, String) {
     } else {
         detail.to_string()
     };
-    if let Some(url) = it.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        if !instructions.contains(url) {
-            if !instructions.is_empty() {
-                instructions.push_str("\n\n");
-            }
-            // Marked so card-text URLs (`on https://crates.io/`) do not outrank the item URL.
-            instructions.push_str("cite ");
-            instructions.push_str(url);
+    if let Some(url) = it.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+        && !instructions.contains(url)
+    {
+        if !instructions.is_empty() {
+            instructions.push_str("\n\n");
         }
+        // Marked so card-text URLs (`on https://crates.io/`) do not outrank the item URL.
+        instructions.push_str("cite ");
+        instructions.push_str(url);
     }
     (topic, instructions)
 }
@@ -1057,11 +1057,12 @@ fn feed_entry_link(block: &str) -> Option<String> {
         if tag_l.contains("rel=\"self\"") || tag_l.contains("rel='self'") {
             continue;
         }
-        if let Some(href) = attr_value(tag, "href") {
-            if href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/')
-            {
-                return Some(href);
-            }
+        if let Some(href) = attr_value(tag, "href")
+            && (href.starts_with("http://")
+                || href.starts_with("https://")
+                || href.starts_with('/'))
+        {
+            return Some(href);
         }
         // RSS 2.0: <link>https://…</link>
         if !tag_l.contains("href=") {
@@ -1438,11 +1439,7 @@ fn path_last_segment(url: &str) -> Option<&str> {
         .split_once('/')
         .map_or("", |(_, p)| p);
     let seg = path.trim_matches('/').rsplit('/').next().unwrap_or("");
-    if seg.is_empty() {
-        None
-    } else {
-        Some(seg)
-    }
+    if seg.is_empty() { None } else { Some(seg) }
 }
 
 fn is_listing_seo_copy(title: &str, detail: &str) -> bool {
@@ -1999,10 +1996,10 @@ fn dedupe_twitter_search_authors(items: &mut Vec<Candidate>) {
 }
 
 fn twitter_author_key(c: &Candidate) -> Option<String> {
-    if let Some(u) = c.url.as_deref() {
-        if let Some(h) = handle_from_status_url(u) {
-            return Some(h);
-        }
+    if let Some(u) = c.url.as_deref()
+        && let Some(h) = handle_from_status_url(u)
+    {
+        return Some(h);
     }
     twitter_author_key_from_title(&c.title)
 }
@@ -2349,12 +2346,16 @@ mod tests {
 </channel></rss>"#;
         let links = extract_article_links(xml, "https://decrypt.co/feed");
         assert_eq!(links.len(), 1);
-        assert!(links[0]
-            .0
-            .contains("/375726/trump-world-liberty-bank-charter-usd1-stablecoin"));
-        assert!(!links
-            .iter()
-            .any(|(u, _)| u.contains("artificial-intelligence")));
+        assert!(
+            links[0]
+                .0
+                .contains("/375726/trump-world-liberty-bank-charter-usd1-stablecoin")
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|(u, _)| u.contains("artificial-intelligence"))
+        );
     }
 
     #[test]
@@ -2884,9 +2885,11 @@ mod tests {
         drop_listing_press_items(&mut items);
         items.truncate(MAX_SITE_ITEMS);
         assert_eq!(items.len(), 40);
-        assert!(!items
-            .iter()
-            .any(|it| is_listing_seo_copy(&it.title, &it.detail)));
+        assert!(
+            !items
+                .iter()
+                .any(|it| is_listing_seo_copy(&it.title, &it.detail))
+        );
     }
 
     #[test]
@@ -3268,9 +3271,11 @@ mod tests {
         assert_eq!(post.press_title, "```\nPRESS 1\n```");
         assert!(post.rust_title.contains("RUST 0"));
         assert!(post.rust_title.contains("No Rust research found"));
-        assert!(digest_slack_messages(&rec)
-            .iter()
-            .any(|message| message == &post.rust_title));
+        assert!(
+            digest_slack_messages(&rec)
+                .iter()
+                .any(|message| message == &post.rust_title)
+        );
         assert_eq!(post.for_you_title, "```\nFOLLOWS FOR YOU 1\n```");
         assert_eq!(post.following_title, "```\nFOLLOWING 1\n```");
         assert_eq!(post.twitter_title, "```\nTWITTER 1\n```");
@@ -3469,10 +3474,12 @@ mod tests {
             ),
         ]);
         assert_eq!(mixed.len(), 1);
-        assert!(mixed[0]
-            .url
-            .as_deref()
-            .is_some_and(|u| u.contains("infoworld")));
+        assert!(
+            mixed[0]
+                .url
+                .as_deref()
+                .is_some_and(|u| u.contains("infoworld"))
+        );
     }
 
     #[test]

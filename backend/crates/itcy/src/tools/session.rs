@@ -6,8 +6,8 @@
 use crate::llm::prompt_dump::set_session_prompt_dir;
 use crate::logging::{append_session_log_note, attach_session_log, detach_session_log};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tracing::{info, warn};
 
 /// Policy for tool calls during a phase.
@@ -183,12 +183,11 @@ Each step has its own subdir + screenshot. web_search writes ai_overview_*.txt +
             .store(false, Ordering::SeqCst);
         if let Some(u) = final_url {
             let u = u.trim();
-            if u.starts_with("http://") || u.starts_with("https://") {
-                if let Ok(mut g) = self.browsed_urls.lock() {
-                    if !g.iter().any(|x| x == u) {
-                        g.push(u.to_string());
-                    }
-                }
+            if (u.starts_with("http://") || u.starts_with("https://"))
+                && let Ok(mut g) = self.browsed_urls.lock()
+                && !g.iter().any(|x| x == u)
+            {
+                g.push(u.to_string());
             }
         }
     }

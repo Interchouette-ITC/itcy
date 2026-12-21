@@ -4,8 +4,8 @@
 //! OpenAI-compatible chat client (Groq, `OpenRouter`, GitHub Models, Cerebras).
 
 use crate::llm::client::{
-    format_provider_http_error, sanitize_tool_arguments, LlmClient, LlmError, LlmMessage,
-    LlmResponse, LlmRole, LlmToolCall, LlmToolDef, LlmUsage,
+    LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolCall, LlmToolDef, LlmUsage,
+    format_provider_http_error, sanitize_tool_arguments,
 };
 use async_trait::async_trait;
 use reqwest::{Client, RequestBuilder};
@@ -138,10 +138,10 @@ fn build_body(
         "model": model,
         "messages": build_messages(messages),
     });
-    if let Some(tools) = tools {
-        if !tools.is_empty() {
-            body["tools"] = JsonValue::Array(tools_json(tools));
-        }
+    if let Some(tools) = tools
+        && !tools.is_empty()
+    {
+        body["tools"] = JsonValue::Array(tools_json(tools));
     }
     body
 }

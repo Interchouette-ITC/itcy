@@ -6,7 +6,7 @@
 //! Own binary `enrich-linkedin-urls`. Progress lives in `SQLite` (`enrich_status`).
 //! HTTP GET via `socks5h://127.0.0.1:9050` only (no Playwright, no clearnet).
 
-use crate::sources::embed::{default_embed_model, EmbedClient};
+use crate::sources::embed::{EmbedClient, default_embed_model};
 use crate::sources::export::chunk_text;
 use crate::sources::html::infer_subject;
 use crate::sources::linkedin_extract::extract_linkedin_public_post;
@@ -201,17 +201,15 @@ impl PidLock {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| EnrichError::Lock(e.to_string()))?;
         }
-        if path.exists() {
-            if let Ok(contents) = fs::read_to_string(&path) {
-                if let Ok(pid) = contents.trim().parse::<i32>() {
-                    if process_alive(pid) {
-                        return Err(EnrichError::Lock(format!(
-                            "enrich already running (pid {pid}, {})",
-                            path.display()
-                        )));
-                    }
-                }
-            }
+        if path.exists()
+            && let Ok(contents) = fs::read_to_string(&path)
+            && let Ok(pid) = contents.trim().parse::<i32>()
+            && process_alive(pid)
+        {
+            return Err(EnrichError::Lock(format!(
+                "enrich already running (pid {pid}, {})",
+                path.display()
+            )));
         }
         fs::write(&path, format!("{}\n", std::process::id()))
             .map_err(|e| EnrichError::Lock(e.to_string()))?;
@@ -264,11 +262,11 @@ pub fn read_enrich_side_signals(state_db_path: &Path) -> EnrichSideSignals {
     }
 
     let pid_path = dir.join("enrich-linkedin-urls.pid");
-    if let Ok(raw) = fs::read_to_string(&pid_path) {
-        if let Ok(pid) = raw.trim().parse::<i32>() {
-            out.enrich_pid = Some(pid);
-            out.enrich_running = process_alive(pid);
-        }
+    if let Ok(raw) = fs::read_to_string(&pid_path)
+        && let Ok(pid) = raw.trim().parse::<i32>()
+    {
+        out.enrich_pid = Some(pid);
+        out.enrich_running = process_alive(pid);
     }
     out
 }
@@ -805,8 +803,8 @@ mod tests {
     use crate::sources::embed::MockEmbedClient;
     use crate::sources::store::InsertSource;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
 
     #[test]

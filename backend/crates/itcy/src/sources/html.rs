@@ -22,10 +22,10 @@ pub fn extract_page_text(html: &str) -> String {
 /// Publisher cite probes use this so a fat Next.js 200 shell does not pass as a cite.
 #[must_use]
 pub fn extract_articleish_text(html: &str) -> Option<String> {
-    if let Some(apollo) = extract_apollo_paragraphs(html) {
-        if apollo.chars().count() >= 120 {
-            return Some(apollo);
-        }
+    if let Some(apollo) = extract_apollo_paragraphs(html)
+        && apollo.chars().count() >= 120
+    {
+        return Some(apollo);
     }
     // Prefer real DOM body over JSON-LD headline+description teasers. Project Black
     // (and similar) ship Article JSON-LD without articleBody (~120 chars) while the
@@ -53,25 +53,24 @@ pub fn extract_articleish_text(html: &str) -> Option<String> {
             }
         }
     }
-    if let Some(ld) = extract_json_ld_article_text(html) {
-        if ld.chars().count() >= 120 {
-            return Some(ld);
-        }
+    if let Some(ld) = extract_json_ld_article_text(html)
+        && ld.chars().count() >= 120
+    {
+        return Some(ld);
     }
     // SPA shells (Angular/React) often ship only social cards in the first HTML.
     // Title + meta/og description is enough to prove a real publisher page exists;
     // fat chrome with no description still returns None.
-    if let Some(card) = extract_social_card_article_text(html) {
-        if card.chars().count() >= 120 {
-            return Some(card);
-        }
+    if let Some(card) = extract_social_card_article_text(html)
+        && card.chars().count() >= 120
+    {
+        return Some(card);
     }
-    if page_marked_as_article(&lower) {
-        if let Some(blurb) = article_blurb(html) {
-            if blurb.chars().count() >= 120 {
-                return Some(blurb);
-            }
-        }
+    if page_marked_as_article(&lower)
+        && let Some(blurb) = article_blurb(html)
+        && blurb.chars().count() >= 120
+    {
+        return Some(blurb);
     }
     None
 }
@@ -449,10 +448,10 @@ pub fn article_blurb(html: &str) -> Option<String> {
         ("name", "twitter:description"),
         ("name", "description"),
     ] {
-        if let Some(raw) = meta_named(html, attr, key) {
-            if let Some(b) = usable_blurb(&raw) {
-                return Some(b);
-            }
+        if let Some(raw) = meta_named(html, attr, key)
+            && let Some(b) = usable_blurb(&raw)
+        {
+            return Some(b);
         }
     }
     usable_blurb(&extract_page_text(html))

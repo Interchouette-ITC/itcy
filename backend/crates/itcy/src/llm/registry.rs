@@ -5,13 +5,13 @@
 
 use crate::config::LlmConfig;
 use crate::llm::catalog::{
-    get_provider_spec, github_models_allowed_today, live_provider_ids, ProviderKind,
+    ProviderKind, get_provider_spec, github_models_allowed_today, live_provider_ids,
 };
 use crate::llm::client::LlmClient;
 use crate::llm::gemini::GeminiClient;
 use crate::llm::ollama::OllamaClient;
 use crate::llm::openai_compat::OpenAiCompatibleClient;
-use crate::llm::router::{format_route, ChainCandidate, FailoverRouter, TaskChains, TaskKind};
+use crate::llm::router::{ChainCandidate, FailoverRouter, TaskChains, TaskKind, format_route};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::sync::Arc;
@@ -333,18 +333,25 @@ mod tests {
 
     #[test]
     fn fast_dev_forces_configured_model() {
-        std::env::set_var("FAST_DEV", "true");
-        std::env::remove_var("FAST_DEV_MODEL");
+        // SAFETY: test serializes env access; no other threads read these vars here.
+        unsafe {
+            std::env::set_var("FAST_DEV", "true");
+            std::env::remove_var("FAST_DEV_MODEL");
+        }
         let route = apply_fast_dev(vec![
             ChainCandidate::new("ollama", "qwen3.5:9b"),
             ChainCandidate::new("ollama", "llama3.1:8b"),
         ]);
         assert_eq!(route.len(), 2);
         assert_eq!(route[0].model, "qwen3.5:9b");
-        std::env::set_var("FAST_DEV_MODEL", "qwen3.5:4b");
+        unsafe {
+            std::env::set_var("FAST_DEV_MODEL", "qwen3.5:4b");
+        }
         let route2 = apply_fast_dev(vec![ChainCandidate::new("ollama", "qwen3.5:9b")]);
-        std::env::remove_var("FAST_DEV");
-        std::env::remove_var("FAST_DEV_MODEL");
+        unsafe {
+            std::env::remove_var("FAST_DEV");
+            std::env::remove_var("FAST_DEV_MODEL");
+        }
         assert_eq!(route2[0].model, "qwen3.5:4b");
     }
 

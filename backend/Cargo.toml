@@ -4,7 +4,7 @@ members = ["crates/itcy", "crates/linkedin-itcy-gr-mcp"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 authors = ["Interchouette <contact@interchouette.net>"]
 license = "BUSL-1.1"
 
@@ -35,7 +35,7 @@ rmcp = { version = "3", default-features = false, features = [
   "transport-child-process",
   "macros",
 ] }
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 rustls = { version = "0.23", features = ["ring"] }
 sha2 = "0.11"
@@ -63,8 +63,8 @@ tracing-subscriber = { version = "0.3", features = [
 ] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1"
-twitter-text = "0.3.1"
-twitter_text_config = "0.3.1"
+twitter-text = "0.4.0"
+twitter_text_config = "0.4.0"
 
 [profile.release]
 lto = "thin"

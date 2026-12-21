@@ -8,8 +8,8 @@
 use crate::publish::{
     PublishAuditStore, PublishAuditWrite, PublishError, PublishMode, PublishRequest, PublishResult,
 };
-use crate::sources::twitter::{load_twitter_creds, TwitterCreds};
-use crate::sources::url_hygiene::{x_status_public_url, TWITTER_API_V2_BASE, X_PUBLIC_HANDLE};
+use crate::sources::twitter::{TwitterCreds, load_twitter_creds};
+use crate::sources::url_hygiene::{TWITTER_API_V2_BASE, X_PUBLIC_HANDLE, x_status_public_url};
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
@@ -74,39 +74,37 @@ pub async fn ship_x_post(
     );
     let audit = PublishAuditStore::open(state_db_path.as_ref())
         .map_err(|e| PublishError::Other(e.to_string()))?;
-    if mode == PublishMode::Production {
-        if let Some(id) = request.tweet_id.as_deref() {
-            let post_id =
-                crate::bat::pack::tweet_id_to_xpost_id(id).unwrap_or_else(|| id.to_string());
-            let tweet_id =
-                crate::bat::pack::xpost_id_to_tweet_id(id).unwrap_or_else(|| id.to_string());
-            let unresolved = if trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_some() {
-                audit.unresolved_x_reply(id)
-            } else {
-                audit.unresolved_x_partial(&post_id, &tweet_id)
-            }
-            .map_err(|e| PublishError::Other(e.to_string()))?;
-            if let Some(previous) = unresolved {
-                return Err(PublishError::Other(format!(
-                    "refusing to repost an unresolved {}; verify and recover the existing post first: {previous}",
-                    if trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_some() {
-                        "X reply submission"
-                    } else {
-                        "partial X thread"
-                    }
-                )));
-            }
-            if let Some(previous) = audit
-                .latest_x_success(&post_id, &tweet_id)
-                .map_err(|e| PublishError::Other(e.to_string()))?
-            {
-                return Ok(PublishResult {
-                    mode,
-                    linkedin_urn: previous.linkedin_urn,
-                    linkedin_url: previous.linkedin_url,
-                    detail: previous.detail,
-                });
-            }
+    if mode == PublishMode::Production
+        && let Some(id) = request.tweet_id.as_deref()
+    {
+        let post_id = crate::bat::pack::tweet_id_to_xpost_id(id).unwrap_or_else(|| id.to_string());
+        let tweet_id = crate::bat::pack::xpost_id_to_tweet_id(id).unwrap_or_else(|| id.to_string());
+        let unresolved = if trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_some() {
+            audit.unresolved_x_reply(id)
+        } else {
+            audit.unresolved_x_partial(&post_id, &tweet_id)
+        }
+        .map_err(|e| PublishError::Other(e.to_string()))?;
+        if let Some(previous) = unresolved {
+            return Err(PublishError::Other(format!(
+                "refusing to repost an unresolved {}; verify and recover the existing post first: {previous}",
+                if trim_opt_id(request.in_reply_to_tweet_id.as_deref()).is_some() {
+                    "X reply submission"
+                } else {
+                    "partial X thread"
+                }
+            )));
+        }
+        if let Some(previous) = audit
+            .latest_x_success(&post_id, &tweet_id)
+            .map_err(|e| PublishError::Other(e.to_string()))?
+        {
+            return Ok(PublishResult {
+                mode,
+                linkedin_urn: previous.linkedin_urn,
+                linkedin_url: previous.linkedin_url,
+                detail: previous.detail,
+            });
         }
     }
     let linkedin_req = PublishRequest {
@@ -380,14 +378,14 @@ fn ship_texts_for_surface(
             "refusing to ship more than two tweets".into(),
         ));
     }
-    if let Some(ref r) = reply {
-        if !crate::sources::tweet_thread::fits_x_limit(r) {
-            return Err(PublishError::Other(format!(
-                "refusing to ship: reply tweet is {} weighted chars (X limit {})",
-                crate::sources::tweet_thread::x_weighted_len(r),
-                crate::sources::tweet_thread::X_CHAR_LIMIT
-            )));
-        }
+    if let Some(ref r) = reply
+        && !crate::sources::tweet_thread::fits_x_limit(r)
+    {
+        return Err(PublishError::Other(format!(
+            "refusing to ship: reply tweet is {} weighted chars (X limit {})",
+            crate::sources::tweet_thread::x_weighted_len(r),
+            crate::sources::tweet_thread::X_CHAR_LIMIT
+        )));
     }
     let own_at = format!("@{X_PUBLIC_HANDLE}");
     let own_at_lower = own_at.to_ascii_lowercase();
@@ -878,9 +876,11 @@ mod tests {
             parts.join("\n\n").split_whitespace().collect::<Vec<_>>(),
             text.split_whitespace().collect::<Vec<_>>()
         );
-        assert!(parts
-            .iter()
-            .all(|part| crate::sources::tweet_thread::fits_x_limit(part)));
+        assert!(
+            parts
+                .iter()
+                .all(|part| crate::sources::tweet_thread::fits_x_limit(part))
+        );
     }
 
     #[tokio::test]
@@ -914,9 +914,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("refusing to repost an unresolved partial X thread"));
+        assert!(
+            error
+                .to_string()
+                .contains("refusing to repost an unresolved partial X thread")
+        );
         assert!(error.to_string().contains("root=123"));
     }
 
@@ -1062,9 +1064,11 @@ mod tests {
             in_reply_to_tweet_id: Some("2092338421779796069".into()),
         })
         .unwrap();
-        assert!(threaded
-            .detail
-            .contains("reply to https://x.com/i/status/2092338421779796069"));
+        assert!(
+            threaded
+                .detail
+                .contains("reply to https://x.com/i/status/2092338421779796069")
+        );
     }
 
     #[test]
@@ -1081,15 +1085,19 @@ mod tests {
         assert_eq!(text, request.body);
         assert!(overflow.is_none());
         request.body = "Thanks for the introduction. 🦉".into();
-        assert!(ship_request_texts(&request)
-            .unwrap_err()
-            .to_string()
-            .contains("missing"));
+        assert!(
+            ship_request_texts(&request)
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
         request.body = format!("{}.\n\n{footer}", "a".repeat(220));
-        assert!(ship_request_texts(&request)
-            .unwrap_err()
-            .to_string()
-            .contains("including AI disclosure"));
+        assert!(
+            ship_request_texts(&request)
+                .unwrap_err()
+                .to_string()
+                .contains("including AI disclosure")
+        );
         request.in_reply_to_tweet_id = None;
         request.body = format!("Normal root post.\n\n{footer}");
         assert_eq!(ship_request_texts(&request).unwrap().0, "Normal root post.");
@@ -1134,14 +1142,18 @@ mod tests {
         assert_eq!(id, "222");
         assert!(url.contains("Interchouette/status/222"));
         assert!(x_ship_detail(None, Some("111"), None).contains("URL unresolved"));
-        assert!(x_ship_detail(Some(&url), Some("111"), None)
-            .contains("Quote of https://x.com/i/status/111"));
-        assert!(x_ship_detail(
-            Some(&url),
-            None,
-            Some("https://x.com/Interchouette/status/333")
-        )
-        .contains("Reply https://x.com/Interchouette/status/333"));
+        assert!(
+            x_ship_detail(Some(&url), Some("111"), None)
+                .contains("Quote of https://x.com/i/status/111")
+        );
+        assert!(
+            x_ship_detail(
+                Some(&url),
+                None,
+                Some("https://x.com/Interchouette/status/333")
+            )
+            .contains("Reply https://x.com/Interchouette/status/333")
+        );
     }
 
     #[test]
@@ -1242,10 +1254,12 @@ Link: 1
         let texts = tweet_texts_for_api(body).unwrap();
         assert_eq!(texts.len(), 2, "tags+URL push a reply: {texts:?}");
         assert!(texts[0].contains("tinyboot"));
-        assert!(!texts
-            .join("\n")
-            .to_ascii_lowercase()
-            .contains("@interchouette"));
+        assert!(
+            !texts
+                .join("\n")
+                .to_ascii_lowercase()
+                .contains("@interchouette")
+        );
         assert!(
             texts[1].contains("x.com/AstraKernel"),
             "reply carries the X URL: {}",
@@ -1341,10 +1355,12 @@ Link: 1
 1. https://alsaecas.dev/projects/cspr-agentpay-guard
 
 Written by AI - ITCy - model ollama/qwen3:8b - tokens in:6146 out:123";
-        assert!(ship_texts(body)
-            .unwrap_err()
-            .to_string()
-            .contains("two complete tweets"));
+        assert!(
+            ship_texts(body)
+                .unwrap_err()
+                .to_string()
+                .contains("two complete tweets")
+        );
     }
 
     #[test]

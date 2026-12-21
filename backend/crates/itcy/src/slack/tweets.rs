@@ -4,7 +4,7 @@
 //! Slack replies for the tweet BAT loop (`/tweet_about` twin of `/draft_about`).
 
 use crate::bat::store::{
-    status, stored_building_stub, stored_from_payload, DraftPayload, DraftStore,
+    DraftPayload, DraftStore, status, stored_building_stub, stored_from_payload,
 };
 use crate::bat::submit::{accept_tweet, ensure_open_for_edit};
 use crate::slack::commands::compose_operator_brief;
@@ -280,7 +280,7 @@ impl SlackRuntime {
     }
 
     pub(crate) async fn corpus_propose_tweet_reply(&self) -> String {
-        use crate::sources::corpus_propose::{resolve_corpus_propose_brief, ProposeSurface};
+        use crate::sources::corpus_propose::{ProposeSurface, resolve_corpus_propose_brief};
         let (subject, instructions) =
             match resolve_corpus_propose_brief(&self.config.state_db_path, ProposeSurface::Tweet) {
                 Ok(v) => v,
@@ -453,7 +453,9 @@ Tweet `{tweet_id}` marked failed."
                             .ok()
                     });
                 error!(error = %e, "slack grounded tweet failed");
-                format!("ITCy could not build a grounded tweet ({e}). Tweet `{tweet_id}` marked failed.")
+                format!(
+                    "ITCy could not build a grounded tweet ({e}). Tweet `{tweet_id}` marked failed."
+                )
             }
         }
     }

@@ -17,4 +17,4 @@ pub mod tweets;
 pub mod welcome;
 
 pub use boot::boot_ready_text;
-pub use handler::{resolve_slack_runtime, SlackRuntime, SlackRuntimeConfig};
+pub use handler::{SlackRuntime, SlackRuntimeConfig, resolve_slack_runtime};

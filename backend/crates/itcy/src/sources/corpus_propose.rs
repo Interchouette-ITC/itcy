@@ -335,10 +335,11 @@ fn strip_slogan_mush_paragraph(para: &str) -> String {
         kept.push(s.to_string());
     }
     let mut out = kept.join(". ");
-    if let Some(t) = restore_terminal {
-        if !out.is_empty() && !out.ends_with(['.', '!', '?']) {
-            out.push(t);
-        }
+    if let Some(t) = restore_terminal
+        && !out.is_empty()
+        && !out.ends_with(['.', '!', '?'])
+    {
+        out.push(t);
     }
     out
 }
@@ -447,7 +448,7 @@ const OFF_ANGLE_MARKERS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bat::store::{status, stored_from_payload, DraftPayload, DraftStore};
+    use crate::bat::store::{DraftPayload, DraftStore, status, stored_from_payload};
     use crate::sources::store::InsertSource;
     use tempfile::tempdir;
 

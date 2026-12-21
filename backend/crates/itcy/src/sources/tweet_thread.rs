@@ -38,7 +38,9 @@ pub enum ThreadLayoutError {
     Empty,
     #[error("tweet contains invalid control characters")]
     InvalidCharacters,
-    #[error("cannot fit {weighted} weighted characters into two complete tweets (280 each); shorten the commentary or a sentence, never truncate")]
+    #[error(
+        "cannot fit {weighted} weighted characters into two complete tweets (280 each); shorten the commentary or a sentence, never truncate"
+    )]
     CannotPartition { weighted: usize },
 }
 

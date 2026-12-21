@@ -3,8 +3,8 @@
 
 //! Slack Socket Mode: apps.connections.open + WebSocket event loop.
 
-use crate::slack::events::{events_payload_to_parsed, ParsedEvent, SlackEventPayload};
-use crate::slack::handler::{event_allowed, SlackRuntime};
+use crate::slack::events::{ParsedEvent, SlackEventPayload, events_payload_to_parsed};
+use crate::slack::handler::{SlackRuntime, event_allowed};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;

@@ -351,10 +351,10 @@ fn ack_propose(cmd: &str, digest_id: Option<&str>, indices: &[i32]) -> String {
 #[must_use]
 pub fn normalize_user_text(text: &str) -> String {
     let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("<@") {
-        if let Some(idx) = rest.find('>') {
-            return rest[idx + 1..].trim().to_string();
-        }
+    if let Some(rest) = trimmed.strip_prefix("<@")
+        && let Some(idx) = rest.find('>')
+    {
+        return rest[idx + 1..].trim().to_string();
     }
     trimmed.to_string()
 }
@@ -1226,10 +1226,12 @@ Amp commentary here.\n\n\
 
     #[test]
     fn inline_slash_absent_when_only_draft_id() {
-        assert!(parse_inline_slash_text(
-            "this is a test of freeform, what is current situation on DRAFT-20260815-000043"
-        )
-        .is_none());
+        assert!(
+            parse_inline_slash_text(
+                "this is a test of freeform, what is current situation on DRAFT-20260815-000043"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1908,8 +1910,7 @@ Amp commentary here.\n\n\
         ));
         assert!(parse_slash_command("/ingest", lk).is_err());
         let pulse = "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert/?trackingId=abc";
-        let expected =
-            "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert";
+        let expected = "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert";
         assert!(matches!(
             parse_slash_command("/ingest", pulse).unwrap(),
             OperatorCommand::Ingest { url } if url == expected

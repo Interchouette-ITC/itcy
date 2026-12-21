@@ -8,7 +8,7 @@
 //! Private chat CSVs (`messages.csv`, learning/guide message dumps) are skipped.
 //! Reactions / likes CSVs are skipped (out of inspiration scope).
 
-use crate::sources::embed::{default_embed_model, EmbedClient};
+use crate::sources::embed::{EmbedClient, default_embed_model};
 use crate::sources::html::infer_subject;
 use crate::sources::store::{InsertSource, SourceDb};
 use std::fs;
@@ -553,15 +553,15 @@ fn parse_profile_rows(
             let summary = record.get(i).unwrap_or("").trim();
             if !summary.is_empty() {
                 let mut text = summary.to_string();
-                if let Some(ind) = industry_idx.and_then(|j| record.get(j)).map(str::trim) {
-                    if !ind.is_empty() {
-                        text = format!("Industry: {ind}\n\n{text}");
-                    }
+                if let Some(ind) = industry_idx.and_then(|j| record.get(j)).map(str::trim)
+                    && !ind.is_empty()
+                {
+                    text = format!("Industry: {ind}\n\n{text}");
                 }
-                if let Some(geo) = geo_idx.and_then(|j| record.get(j)).map(str::trim) {
-                    if !geo.is_empty() {
-                        text = format!("Location: {geo}\n\n{text}");
-                    }
+                if let Some(geo) = geo_idx.and_then(|j| record.get(j)).map(str::trim)
+                    && !geo.is_empty()
+                {
+                    text = format!("Location: {geo}\n\n{text}");
                 }
                 items.push(ExportItem {
                     kind: "voice".into(),
@@ -845,10 +845,11 @@ fn find_col(headers: &[String], names: &[&str]) -> Option<usize> {
 #[must_use]
 pub fn normalize_linkedin_datetime(raw: &str) -> String {
     let t = raw.trim();
-    if let Some((date, time)) = t.split_once(' ') {
-        if date.len() == 10 && time.len() >= 8 {
-            return format!("{date}T{}", &time[..8.min(time.len())]);
-        }
+    if let Some((date, time)) = t.split_once(' ')
+        && date.len() == 10
+        && time.len() >= 8
+    {
+        return format!("{date}T{}", &time[..8.min(time.len())]);
     }
     t.replace(' ', "T")
 }
@@ -884,10 +885,10 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
 /// Resolves export path from config/env (directory or zip).
 #[must_use]
 pub fn resolve_export_path(configured: &str) -> PathBuf {
-    if let Ok(env_path) = std::env::var("ITCY_LINKEDIN_EXPORT_DIR") {
-        if !env_path.trim().is_empty() {
-            return PathBuf::from(env_path);
-        }
+    if let Ok(env_path) = std::env::var("ITCY_LINKEDIN_EXPORT_DIR")
+        && !env_path.trim().is_empty()
+    {
+        return PathBuf::from(env_path);
     }
     PathBuf::from(configured)
 }
@@ -1030,9 +1031,11 @@ CONVERSATION ID,CONTENT
         let items = load_export_items(dir.path()).expect("load");
         assert!(items.iter().all(|i| !i.text.contains("SECRET DM")));
         assert!(items.iter().any(|i| i.title.contains("Headline")));
-        assert!(items
-            .iter()
-            .any(|i| i.activity == "position" && i.text.contains("Axum")));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.activity == "position" && i.text.contains("Axum"))
+        );
         assert!(items.iter().any(|i| i.activity == "post"));
         assert!(items.iter().all(|i| i.activity != "reaction"));
         assert!(items.iter().any(|i| i.activity == "repost"));

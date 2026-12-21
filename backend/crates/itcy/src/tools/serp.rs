@@ -240,15 +240,15 @@ fn normalize_candidate(url: &str, title: &str) -> Option<SerpLink> {
 
 fn unwrap_google_redirect(url: &str) -> String {
     let lower = url.to_ascii_lowercase();
-    if lower.contains("duckduckgo.com/l/") || lower.contains("duckduckgo.com/l?") {
-        if let Some(idx) = url.find("uddg=") {
-            let rest = &url[idx + 5..];
-            let end = rest.find('&').unwrap_or(rest.len());
-            let enc = &rest[..end];
-            let decoded = percent_decode_minimal(enc);
-            if decoded.starts_with("http://") || decoded.starts_with("https://") {
-                return decoded;
-            }
+    if (lower.contains("duckduckgo.com/l/") || lower.contains("duckduckgo.com/l?"))
+        && let Some(idx) = url.find("uddg=")
+    {
+        let rest = &url[idx + 5..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        let enc = &rest[..end];
+        let decoded = percent_decode_minimal(enc);
+        if decoded.starts_with("http://") || decoded.starts_with("https://") {
+            return decoded;
         }
     }
     if !(lower.contains("google.") && lower.contains("/url?")) {
@@ -410,10 +410,11 @@ pub fn article_prefer_score(link: &SerpLink) -> i32 {
         s += 50;
     }
     // Long slug paths look like posts, not home pages.
-    if let Some(path) = u.split('/').nth(3) {
-        if path.len() > 24 && path.contains('-') {
-            s += 25;
-        }
+    if let Some(path) = u.split('/').nth(3)
+        && path.len() > 24
+        && path.contains('-')
+    {
+        s += 25;
     }
     if t.contains("token") || t.contains("ceo") || t.contains("leadership") {
         s += 15;
@@ -613,9 +614,11 @@ mod tests {
             "",
         );
         assert_eq!(links.len(), 2);
-        assert!(links
-            .iter()
-            .all(|l| !l.url.to_ascii_lowercase().contains("linkedin")));
+        assert!(
+            links
+                .iter()
+                .all(|l| !l.url.to_ascii_lowercase().contains("linkedin"))
+        );
         assert!(links.iter().all(|l| !l.url.contains("lnkd.in")));
         assert!(links.iter().any(|l| l.url.contains("rtk-ai.app")));
         assert!(links.iter().any(|l| l.url.contains("crunchbase.com")));

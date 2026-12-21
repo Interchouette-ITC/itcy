@@ -45,11 +45,7 @@ pub fn disclosure_model_label(model: &str) -> &str {
             }
         }
     }
-    if m.is_empty() {
-        "unknown"
-    } else {
-        m
-    }
+    if m.is_empty() { "unknown" } else { m }
 }
 
 /// Re-attach disclosure from stored `model` / token columns after `/change_url`, `/show`, etc.

@@ -10,10 +10,10 @@ use itcy::health::AppState;
 use itcy::hooks::GithubHookState;
 use itcy::llm::build_router;
 use itcy::logging::init_tracing;
-use itcy::slack::{resolve_slack_runtime, SlackRuntime};
+use itcy::slack::{SlackRuntime, resolve_slack_runtime};
 use itcy::sources::build_embed_client;
 use itcy::sources::embed::EmbedClient;
-use itcy::tools::{resolve_host_browser_cmd, ItcyTools};
+use itcy::tools::{ItcyTools, resolve_host_browser_cmd};
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Arc, Once};
@@ -25,7 +25,10 @@ static INSTALL_CRYPTO: Once = Once::new();
 
 fn install_crypto_provider() {
     INSTALL_CRYPTO.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Ring stays the selected provider; rustls marks it deprecated without PQ groups.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     });
 }
 
@@ -36,10 +39,10 @@ fn load_config() -> Result<Config> {
     let mut config = Config::load(&config_path)
         .with_context(|| format!("load config from {}", config_path.display()))?;
 
-    if let Ok(bind) = env::var("ITCY_BIND") {
-        if !bind.is_empty() {
-            config.server.bind = bind;
-        }
+    if let Ok(bind) = env::var("ITCY_BIND")
+        && !bind.is_empty()
+    {
+        config.server.bind = bind;
     }
     Ok(config)
 }
@@ -213,8 +216,6 @@ async fn main() -> Result<()> {
 
     let github_hooks = start_github_hooks(&config);
     let operator = start_slack_operator(&config, Arc::clone(&llm), embed, Arc::clone(&tools));
-    let http_state = AppState::new(Arc::clone(&llm), github_hooks, operator.clone());
-
     let listener = TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
@@ -247,12 +248,18 @@ async fn main() -> Result<()> {
         });
     }
 
-    let server = axum::serve(
+    axum::serve(
         listener,
-        app(http_state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app(AppState::new(
+            Arc::clone(&llm),
+            github_hooks,
+            operator.clone(),
+        ))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal());
-    server.await.context("HTTP server")?;
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("HTTP server")?;
     drop(tools_keepalive);
     Ok(())
 }

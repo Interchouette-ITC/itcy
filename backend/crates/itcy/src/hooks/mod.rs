@@ -6,4 +6,4 @@
 pub mod github;
 pub mod ngrok_inspect;
 
-pub use github::{hooks_github_wake, BatWakeSnapshot, GithubDeliverySnapshot, GithubHookState};
+pub use github::{BatWakeSnapshot, GithubDeliverySnapshot, GithubHookState, hooks_github_wake};

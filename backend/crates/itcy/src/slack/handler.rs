@@ -4,49 +4,49 @@
 //! Slack runtime wiring: secrets resolution and event handling.
 
 use crate::bat::store::{
-    status, stored_building_stub, stored_from_payload, DraftPayload, DraftStore,
+    DraftPayload, DraftStore, status, stored_building_stub, stored_from_payload,
 };
-use crate::bat::submit::{accept_draft, ensure_open_for_edit, retry_bat, BatSubmitResult};
+use crate::bat::submit::{BatSubmitResult, accept_draft, ensure_open_for_edit, retry_bat};
 use crate::config::Config;
-use crate::llm::router::TaskKind;
 use crate::llm::FailoverRouter;
+use crate::llm::router::TaskKind;
 use crate::memory::{MemoryDb, StoredMessage};
 use crate::slack::api::{post_digest_channel, post_message, post_propose_batch};
 use crate::slack::chat::{build_runtime_reply, llm_unavailable_reply};
 use crate::slack::commands::{
-    classify_channel_text, compose_operator_brief, find_draft_id_in_text, help_text,
-    parse_slash_command, slash_command_name, slash_immediate_ack, slash_reply_headline,
-    status_text, ChannelTextKind, OperatorCommand, SlashCommandOutcome, StatusSnapshot,
+    ChannelTextKind, OperatorCommand, SlashCommandOutcome, StatusSnapshot, classify_channel_text,
+    compose_operator_brief, find_draft_id_in_text, help_text, parse_slash_command,
+    slash_command_name, slash_immediate_ack, slash_reply_headline, status_text,
 };
 use crate::slack::events::ParsedEvent;
 use crate::slack::filter::is_channel_allowed;
 use crate::slack::propose::ProposeBatch;
 use crate::slack::welcome::welcome_text;
+use crate::sources::EmbedClient;
 use crate::sources::digest::{build_daily_digest, digest_slack_post, format_digest_slack};
 use crate::sources::draft_footer::{
     compose_draft_message, linkedin_manual_paste_message, slack_paste_safe_linkedin_message,
 };
 use crate::sources::draft_url::{
-    extract_in_post_url, footer_start, promote_link_option, resolve_url_choice,
-    set_single_in_post_url, UrlChoice,
+    UrlChoice, extract_in_post_url, footer_start, promote_link_option, resolve_url_choice,
+    set_single_in_post_url,
 };
 use crate::sources::enrich::{
-    enrich_linkedin_url_at, EnrichManualResult, EnrichManualVia, TorSocksFetcher,
-    DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS,
+    DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS, EnrichManualResult, EnrichManualVia, TorSocksFetcher,
+    enrich_linkedin_url_at,
 };
 use crate::sources::export::{import_linkedin_export, resolve_export_path};
 use crate::sources::html::content_preview;
-use crate::sources::ingest::{ingest_url, HttpThenPublicPlaywright};
+use crate::sources::ingest::{HttpThenPublicPlaywright, ingest_url};
 use crate::sources::portability::{
-    import_portability_corpus, resolve_linkedin_access_token, HttpPortabilityClient,
+    HttpPortabilityClient, import_portability_corpus, resolve_linkedin_access_token,
 };
-use crate::sources::rag::build_grounded_draft_with_cite;
 use crate::sources::rag::RagError;
+use crate::sources::rag::build_grounded_draft_with_cite;
 use crate::sources::rework::rework_stored_draft;
-use crate::sources::scrape_cache::{resolve_scrape_cache_path, ScrapeCache};
+use crate::sources::scrape_cache::{ScrapeCache, resolve_scrape_cache_path};
 use crate::sources::store::SourceDb;
-use crate::sources::EmbedClient;
-use crate::tools::{operator_draft_status_reply, ItcyTools};
+use crate::tools::{ItcyTools, operator_draft_status_reply};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing::{debug, error, info, warn};
@@ -204,6 +204,7 @@ impl SlackRuntime {
             .tools
             .end_research_session("operator message complete")
             .await;
+        drop(runtime);
         reply
     }
 
@@ -246,6 +247,7 @@ impl SlackRuntime {
             .tools
             .end_research_session("operator slash complete")
             .await;
+        drop(runtime);
         outcome
     }
 
@@ -298,10 +300,10 @@ impl SlackRuntime {
     /// Ack + dispatch + final reply for an already-parsed operator command.
     async fn run_parsed_slash_in_channel(&self, channel_id: &str, cmd: OperatorCommand) {
         let name = slash_command_name(&cmd);
-        if let Some(ack) = slash_immediate_ack(&cmd) {
-            if let Err(e) = post_message(&self.config.bot_token, channel_id, &ack).await {
-                error!(error = %e, "slack slash ack post failed");
-            }
+        if let Some(ack) = slash_immediate_ack(&cmd)
+            && let Err(e) = post_message(&self.config.bot_token, channel_id, &ack).await
+        {
+            error!(error = %e, "slack slash ack post failed");
         }
         if let Some(batch_result) = self.try_propose_batch(&cmd).await {
             match batch_result {
@@ -339,10 +341,10 @@ impl SlackRuntime {
             }
         }
         let reply = self.dispatch_command(cmd).await;
-        if !reply.trim().is_empty() {
-            if let Err(e) = post_message(&self.config.bot_token, channel_id, &reply).await {
-                error!(error = %e, "slack slash post failed");
-            }
+        if !reply.trim().is_empty()
+            && let Err(e) = post_message(&self.config.bot_token, channel_id, &reply).await
+        {
+            error!(error = %e, "slack slash post failed");
         }
         info!(
             command = %name,
@@ -360,6 +362,7 @@ impl SlackRuntime {
             .tools
             .end_research_session("Slack event complete")
             .await;
+        drop(runtime);
     }
 
     async fn handle_event_inner(&self, event: ParsedEvent) {
@@ -734,7 +737,7 @@ Never claim you ran /change_url, /accept, or /rework."
 
     /// Bare `/propose_draft`: resolve subject from corpus, one writer pass.
     async fn corpus_propose_draft_reply(&self) -> String {
-        use crate::sources::corpus_propose::{resolve_corpus_propose_brief, ProposeSurface};
+        use crate::sources::corpus_propose::{ProposeSurface, resolve_corpus_propose_brief};
         let (subject, instructions) =
             match resolve_corpus_propose_brief(&self.config.state_db_path, ProposeSurface::Draft) {
                 Ok(v) => v,
@@ -900,7 +903,9 @@ Draft `{draft_id}` marked failed"
                             .ok()
                     });
                 error!(error = %e, "slack grounded draft failed");
-                format!("ITCy could not build a grounded draft ({e}). Draft `{draft_id}` marked failed.")
+                format!(
+                    "ITCy could not build a grounded draft ({e}). Draft `{draft_id}` marked failed."
+                )
             }
         }
     }
@@ -1196,10 +1201,10 @@ Status: **published**.",
         if let Some(i) = footer_start(&before_options) {
             before_options = before_options[..i].to_string();
         }
-        if before_options.starts_with("Draft ID:") {
-            if let Some((_, rest)) = before_options.split_once('\n') {
-                before_options = rest.trim_start().to_string();
-            }
+        if before_options.starts_with("Draft ID:")
+            && let Some((_, rest)) = before_options.split_once('\n')
+        {
+            before_options = rest.trim_start().to_string();
         }
         match picked {
             UrlChoice::Clear => {
@@ -1273,7 +1278,9 @@ Status: **published**.",
         draft: &crate::sources::GroundedDraft,
     ) -> Result<(), String> {
         let save_error = |e| {
-            format!("Could not save `{expected_id}` as an open draft: {e}. No acceptance action is available.")
+            format!(
+                "Could not save `{expected_id}` as an open draft: {e}. No acceptance action is available."
+            )
         };
         if draft.draft_id != expected_id {
             return Err(save_error(format!(
@@ -1503,29 +1510,19 @@ async fn manual_enrich_slack_reply_async(
         Ok(d) => d,
         Err(e) => return format!("`/enrich` source DB open failed: {e}"),
     };
-    match enrich_linkedin_url_at(
-        &db,
-        &cache,
-        &fetcher,
-        embed,
-        Some(&control),
-        url,
-    )
-    .await
-    {
+    match enrich_linkedin_url_at(&db, &cache, &fetcher, embed, Some(&control), url).await {
         Ok(EnrichManualResult::Ok { source_id, via }) => {
             let via_label = match via {
                 EnrichManualVia::Cache => "cache",
                 EnrichManualVia::Tor => "Tor",
             };
-            let detail = db
-                .get_source(source_id)
-                .ok()
-                .flatten().map_or_else(|| {
+            let detail = db.get_source(source_id).ok().flatten().map_or_else(
+                || {
                     format!(
                         "*Enrich complete*\n• source `#{source_id}` · via **{via_label}**\n`{url}`"
                     )
-                }, |row| {
+                },
+                |row| {
                     let preview = content_preview(&row.raw_text, 320);
                     let title = enrich_display_title(&row.title, &row.raw_text);
                     let chunks = db
@@ -1549,28 +1546,20 @@ async fn manual_enrich_slack_reply_async(
                         source_id = source_id,
                         via_label = via_label,
                     )
-                });
+                },
+            );
             info!(source_id, via = %via_label, "slack: /enrich done");
             detail
         }
-        Ok(EnrichManualResult::Skipped {
-            source_id,
-            reason,
-        }) => format!(
+        Ok(EnrichManualResult::Skipped { source_id, reason }) => format!(
             "LinkedIn post parked (source #{source_id}, reason: {reason}). Not in drip until manual requeue.\n`{url}`"
         ),
-        Ok(EnrichManualResult::Wall {
-            source_id,
-            after,
-        }) => format!(
+        Ok(EnrichManualResult::Wall { source_id, after }) => format!(
             "LinkedIn wall/rate limit (source #{source_id}). Backoff until {after}.\n`{url}`"
         ),
-        Ok(EnrichManualResult::Failed {
-            source_id,
-            after,
-        }) => format!(
-            "Enrich failed (source #{source_id}). Retry after {after}.\n`{url}`"
-        ),
+        Ok(EnrichManualResult::Failed { source_id, after }) => {
+            format!("Enrich failed (source #{source_id}). Retry after {after}.\n`{url}`")
+        }
         Err(e) => format!("`/enrich` failed for `{url}`: {e}"),
     }
 }
@@ -1630,14 +1619,14 @@ fn paste_block_for_draft(db_path: &std::path::Path, draft_id: &str) -> String {
 mod tests {
     use super::{format_linkedin_accept_slack, looks_like_draft_status_ask};
     use crate::bat::store::{
-        status, stored_building_stub, stored_from_payload, DraftPayload, DraftStore,
+        DraftPayload, DraftStore, status, stored_building_stub, stored_from_payload,
     };
     use crate::bat::submit::BatSubmitResult;
     use crate::llm::client::{LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolDef};
     use crate::llm::router::{ChainCandidate, FailoverRouter, TaskChains, TaskKind};
     use crate::slack::commands::{
-        classify_channel_text, find_draft_id_in_text, parse_slash_command, parse_text_command,
-        ChannelTextKind, OperatorCommand,
+        ChannelTextKind, OperatorCommand, classify_channel_text, find_draft_id_in_text,
+        parse_slash_command, parse_text_command,
     };
     use crate::slack::handler::{SlackRuntime, SlackRuntimeConfig};
     use crate::sources::embed::MockEmbedClient;
@@ -1645,8 +1634,8 @@ mod tests {
     use async_trait::async_trait;
     use std::collections::HashMap;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn draft_whereabouts_detected() {
@@ -1789,6 +1778,7 @@ mod tests {
 
         rt.persist_grounded_draft(draft_id, &test_grounded_draft(draft_id))
             .unwrap();
+        drop(rt);
         let saved = store.get(draft_id).unwrap().unwrap();
         assert_eq!(saved.status, status::OPEN);
         assert_eq!(saved.body, test_grounded_draft(draft_id).body);
@@ -1807,11 +1797,13 @@ mod tests {
         let error = rt.persist_grounded_draft(tweet_id, &tweet).unwrap_err();
         assert!(error.contains("Could not save"), "{error}");
         assert!(error.contains("No acceptance action"), "{error}");
-        assert!(DraftStore::open(&rt.config.state_db_path)
-            .unwrap()
-            .get(tweet_id)
-            .unwrap()
-            .is_none());
+        assert!(
+            DraftStore::open(&rt.config.state_db_path)
+                .unwrap()
+                .get(tweet_id)
+                .unwrap()
+                .is_none()
+        );
 
         let dir = tempfile::tempdir().unwrap();
         rt.config.state_db_path = dir.path().to_path_buf();
@@ -1819,6 +1811,7 @@ mod tests {
         let error = rt
             .persist_grounded_draft(draft_id, &test_grounded_draft(draft_id))
             .unwrap_err();
+        drop(rt);
         assert!(error.contains("Could not save"), "{error}");
         assert!(!error.contains("Saved as open"), "{error}");
     }
@@ -1838,6 +1831,7 @@ mod tests {
         let reply = rt
             .handle_operator_text("Use /not_a_real_itcy_cmd please")
             .await;
+        drop(rt);
         assert!(reply.contains("FREEFORM_HIT"), "{reply}");
         assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
     }
@@ -1855,6 +1849,7 @@ mod tests {
             ChannelTextKind::InlineSlash(Ok(OperatorCommand::List))
         ));
         let reply = rt.handle_operator_text("Use /list").await;
+        drop(rt);
         assert!(!reply.contains("SHOULD_NOT_SEE"), "{reply}");
         assert_eq!(llm.calls.load(Ordering::SeqCst), 0);
     }
@@ -1872,6 +1867,7 @@ mod tests {
             ChannelTextKind::Freeform
         );
         let reply = rt.handle_operator_text("say hello without any slash").await;
+        drop(rt);
         assert!(reply.contains("FREEFORM_HIT"), "{reply}");
         assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
     }
@@ -1887,6 +1883,7 @@ mod tests {
         let reply = rt
             .handle_operator_text("Use /propose_draft DIGEST-20990101-000001, 1")
             .await;
+        drop(rt);
         // Digest missing → slash error/path reply, never freeform model text.
         assert!(!reply.contains("FREEFORM_HIT"), "{reply}");
         assert_eq!(llm.calls.load(Ordering::SeqCst), 0);
@@ -1928,6 +1925,7 @@ mod tests {
             }))
             .expect("upsert xreply");
         let text = rt.list_saved_reply();
+        drop(rt);
         assert!(text.contains("LinkedIn replies"), "{text}");
         assert!(text.contains("X replies"), "{text}");
         assert!(text.contains("CREPLY-20260825-000001"), "{text}");
@@ -2024,6 +2022,7 @@ Written by AI - ITCy - model test - tokens in:1 out:1"
             "change_url must not run publisher probe: {reply}"
         );
         let store = DraftStore::open(&rt.config.state_db_path).expect("store");
+        drop(rt);
         let saved = store.get(id).expect("get").expect("row");
         assert!(
             saved.body.contains("https://cranelift.dev"),

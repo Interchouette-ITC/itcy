@@ -24,9 +24,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use tracing_subscriber::fmt::time::ChronoLocal;
 use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::fmt::time::ChronoLocal;
+use tracing_subscriber::{EnvFilter, fmt};
 
 /// Default when `RUST_LOG` is unset: quiet crates.io deps, full `itcy` levels through info.
 /// Override per environment, e.g. `RUST_LOG=warn,itcy=debug` or `RUST_LOG=trace`.
@@ -160,22 +160,22 @@ impl<'a> MakeWriter<'a> for TeeMakeWriter {
 impl Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.stdout.write(buf)?;
-        if let Some(ref file) = self.session {
-            if let Ok(mut f) = file.lock() {
-                // product.log must stay plain text (no ANSI escape codes).
-                let plain = strip_ansi(buf);
-                let _ = f.write_all(&plain);
-            }
+        if let Some(ref file) = self.session
+            && let Ok(mut f) = file.lock()
+        {
+            // product.log must stay plain text (no ANSI escape codes).
+            let plain = strip_ansi(buf);
+            let _ = f.write_all(&plain);
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.stdout.flush()?;
-        if let Some(ref file) = self.session {
-            if let Ok(mut f) = file.lock() {
-                let _ = f.flush();
-            }
+        if let Some(ref file) = self.session
+            && let Ok(mut f) = file.lock()
+        {
+            let _ = f.flush();
         }
         Ok(())
     }

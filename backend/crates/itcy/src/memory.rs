@@ -5,7 +5,7 @@
 
 use crate::sqlite::open_configured;
 use chrono::Local;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::path::Path;
 use thiserror::Error;
 
@@ -49,12 +49,12 @@ impl MemoryDb {
     ///
     /// Returns [`MemoryError::Open`] on `SQLite` open failure, or [`MemoryError::Other`] for query failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, MemoryError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    MemoryError::Other(format!("create parent {}: {e}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                MemoryError::Other(format!("create parent {}: {e}", parent.display()))
+            })?;
         }
         let conn = open_configured(path.as_ref())?;
         let db = Self { conn };
