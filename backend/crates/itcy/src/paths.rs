@@ -20,10 +20,10 @@ pub fn product_root() -> PathBuf {
         if let Some(root) = find_product_root(&cwd) {
             return root;
         }
-        if cwd.file_name().is_some_and(|n| n == "backend") {
-            if let Some(parent) = cwd.parent() {
-                return parent.to_path_buf();
-            }
+        if cwd.file_name().is_some_and(|n| n == "backend")
+            && let Some(parent) = cwd.parent()
+        {
+            return parent.to_path_buf();
         }
         return cwd;
     }

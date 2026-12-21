@@ -41,52 +41,52 @@ pub mod url_hygiene;
 pub mod x_reply;
 
 pub use digest::{
-    build_daily_digest, clarify_bat_or_ship_error, digest_slack_messages, digest_slack_post,
-    format_bat_fail, format_digest_slack, format_org_draft_pr_notice,
-    format_playground_linkedin_ship_notice, format_ship_fail, format_ship_notice, get_digest,
-    latest_open_digest, pick_items, shorten_ship_error, DigestError, DigestItem, DigestRecord,
-    DigestSlackPost,
+    DigestError, DigestItem, DigestRecord, DigestSlackPost, build_daily_digest,
+    clarify_bat_or_ship_error, digest_slack_messages, digest_slack_post, format_bat_fail,
+    format_digest_slack, format_org_draft_pr_notice, format_playground_linkedin_ship_notice,
+    format_ship_fail, format_ship_notice, get_digest, latest_open_digest, pick_items,
+    shorten_ship_error,
 };
-pub use embed::{build_embed_client, default_embed_model, EmbedClient, MockEmbedClient};
+pub use embed::{EmbedClient, MockEmbedClient, build_embed_client, default_embed_model};
 pub use enrich::{
-    default_probe_url, drip_delay, enrich_linkedin_url_at, enrich_one, is_link_stub,
-    is_linkedin_enrich_url, is_transient_tor_fetch, prepare_enrich_db, probe_tor_linkedin,
-    process_alive, read_enrich_side_signals, tor_newnym, validate_linkedin_enrich_url, EnrichError,
-    EnrichManualResult, EnrichManualVia, EnrichSideSignals, EnrichStep, PidLock, TorPageFetcher,
-    TorSocksFetcher, DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS,
+    DEFAULT_TOR_CONTROL, DEFAULT_TOR_SOCKS, EnrichError, EnrichManualResult, EnrichManualVia,
+    EnrichSideSignals, EnrichStep, PidLock, TorPageFetcher, TorSocksFetcher, default_probe_url,
+    drip_delay, enrich_linkedin_url_at, enrich_one, is_link_stub, is_linkedin_enrich_url,
+    is_transient_tor_fetch, prepare_enrich_db, probe_tor_linkedin, process_alive,
+    read_enrich_side_signals, tor_newnym, validate_linkedin_enrich_url,
 };
-pub use export::{import_linkedin_export, resolve_export_path, ImportStats};
-pub use handles::{load_handles, HandleEntry, HandlesIndex};
+pub use export::{ImportStats, import_linkedin_export, resolve_export_path};
+pub use handles::{HandleEntry, HandlesIndex, load_handles};
 pub use ingest::{
-    ingest_url, resolve_public_fetch_cmd, HttpThenPublicPlaywright, IngestFetchPath, IngestReport,
-    PageFetcher, MIN_STORE_CHARS, THIN_TRIGGER_CHARS,
+    HttpThenPublicPlaywright, IngestFetchPath, IngestReport, MIN_STORE_CHARS, PageFetcher,
+    THIN_TRIGGER_CHARS, ingest_url, resolve_public_fetch_cmd,
 };
-pub use intent::{detect_intent, Intent};
-pub use live_sites::{load_live_sites, LiveSite, LiveSitesError};
+pub use intent::{Intent, detect_intent};
+pub use live_sites::{LiveSite, LiveSitesError, load_live_sites};
 pub use portability::{
-    import_portability_corpus, resolve_linkedin_access_token, HttpPortabilityClient,
+    HttpPortabilityClient, import_portability_corpus, resolve_linkedin_access_token,
 };
-pub use rag::{build_grounded_draft, build_grounded_draft_from_pack, GroundedDraft};
+pub use rag::{GroundedDraft, build_grounded_draft, build_grounded_draft_from_pack};
 pub use scrape_cache::{
-    resolve_scrape_cache_path, ScrapeCache, ScrapeCacheError, ScrapePage, DEFAULT_SCRAPE_CACHE_DB,
+    DEFAULT_SCRAPE_CACHE_DB, ScrapeCache, ScrapeCacheError, ScrapePage, resolve_scrape_cache_path,
 };
 pub use store::{
     ActivityCount, EnrichStatusCounts, InsertSource, SourceDb, SourceListFilter, SourceListItem,
     SourceRecord,
 };
 pub use tor_status::{
-    log_tor_listen_status, probe_tor_listen, run_tor_listen_watch_loop, TorListenStatus,
+    TorListenStatus, log_tor_listen_status, probe_tor_listen, run_tor_listen_watch_loop,
 };
 pub use tweet::{build_grounded_tweet, build_grounded_tweet_from_pack};
 pub use tweet_farce::{
     build_farce_tweet, ensure_farce_mentions, farce_has_required_mentions, stored_is_farce,
 };
 pub use tweet_footer::{compose_tweet_message, next_tweet_id};
-pub use twitter::{load_twitter_creds, TwitterCreds, TwitterHit, TwitterTool, TwitterToolError};
+pub use twitter::{TwitterCreds, TwitterHit, TwitterTool, TwitterToolError, load_twitter_creds};
 pub use twitter_queries::{
-    load_twitter_query_pool, plan_twitter_searches_from_pool, query_for_log, PlannedSearch,
-    TwitterQueriesError, TwitterQuery, TwitterQueryPool, TwitterSearchPlan, MAX_SEARCHES_PER_RUN,
+    MAX_SEARCHES_PER_RUN, PlannedSearch, TwitterQueriesError, TwitterQuery, TwitterQueryPool,
+    TwitterSearchPlan, load_twitter_query_pool, plan_twitter_searches_from_pool, query_for_log,
 };
 pub use twitter_vault::{
-    log_twitter_vault_status, probe_twitter_vault, resolve_twitter_gold_dir, TwitterVaultStatus,
+    TwitterVaultStatus, log_twitter_vault_status, probe_twitter_vault, resolve_twitter_gold_dir,
 };

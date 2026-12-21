@@ -8,11 +8,11 @@ use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::prompts::{
-    tweet_farce_user_message, AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_FARCE_SYSTEM_CORE, WHO_IS_WHO,
+    AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_FARCE_SYSTEM_CORE, WHO_IS_WHO, tweet_farce_user_message,
 };
 use crate::sources::rag::{
-    begin_load_session_dir, end_session_best_effort, resolve_session_draft_id, GroundedDraft,
-    RagError,
+    GroundedDraft, RagError, begin_load_session_dir, end_session_best_effort,
+    resolve_session_draft_id,
 };
 use crate::sources::tweet_footer::{
     aerate_tweet_commentary, coerce_tweet_body, compose_tweet_message, strip_own_x_handle,

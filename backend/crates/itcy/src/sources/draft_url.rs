@@ -92,10 +92,11 @@ pub fn extract_in_post_url(body: &str) -> Option<String> {
         }
     }
     for line in head.lines().rev() {
-        if let Some(u) = markdown_href(line) {
-            if u.starts_with("https://") && !is_linkedin_host(&u) {
-                return Some(u);
-            }
+        if let Some(u) = markdown_href(line)
+            && u.starts_with("https://")
+            && !is_linkedin_host(&u)
+        {
+            return Some(u);
         }
     }
     None
@@ -323,11 +324,12 @@ mod tests {
         let body = "Draft ID: X\n\nHello\n\nhttps://old.example/a\n\nLink options:\n1. https://old.example/a\n";
         let out = set_single_in_post_url(body, "https://new.example/b");
         assert!(out.contains("https://new.example/b"));
-        assert!(!out
-            .split("Link options")
-            .next()
-            .unwrap()
-            .contains("https://old.example/a"));
+        assert!(
+            !out.split("Link options")
+                .next()
+                .unwrap()
+                .contains("https://old.example/a")
+        );
         assert!(out.contains("Link options"));
     }
 

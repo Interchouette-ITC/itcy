@@ -6,10 +6,10 @@
 //! Env: `ITCY_LINKEDIN_EXPORT_DIR`, `ITCY_STATE_DB` (defaults under product root).
 //! Args: `--wipe` clears sources+chunks first (keeps Slack memory tables).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use itcy::logging::init_tracing_stderr;
 use itcy::paths::product_join;
-use itcy::sources::{build_embed_client, import_linkedin_export, SourceDb};
+use itcy::sources::{SourceDb, build_embed_client, import_linkedin_export};
 use std::env;
 use std::path::PathBuf;
 

@@ -3,7 +3,7 @@
 
 //! Thin Slack Web API: `chat.postMessage`.
 
-use crate::sources::digest::{with_item_grey_bars, DigestSlackPost};
+use crate::sources::digest::{DigestSlackPost, with_item_grey_bars};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
@@ -141,16 +141,16 @@ fn playground_linkedin_ship_slack_text(post_id: &str, detail: &str) -> String {
         );
     let draft_id = crate::bat::pack::post_id_to_draft_id(post_id)
         .unwrap_or_else(|| format!("DRAFT-{post_id}"));
-    if let Ok(store) = crate::bat::store::DraftStore::open(&db_path) {
-        if let Ok(Some(row)) = store.get(&draft_id) {
-            let paste = crate::sources::draft_footer::linkedin_manual_paste_message(
-                &row.body,
-                &row.model,
-                row.tokens_in,
-                row.tokens_out,
-            );
-            return crate::sources::format_playground_linkedin_ship_notice(post_id, &paste, detail);
-        }
+    if let Ok(store) = crate::bat::store::DraftStore::open(&db_path)
+        && let Ok(Some(row)) = store.get(&draft_id)
+    {
+        let paste = crate::sources::draft_footer::linkedin_manual_paste_message(
+            &row.body,
+            &row.model,
+            row.tokens_in,
+            row.tokens_out,
+        );
+        return crate::sources::format_playground_linkedin_ship_notice(post_id, &paste, detail);
     }
     crate::sources::format_playground_linkedin_ship_notice(
         post_id,
@@ -178,12 +178,11 @@ async fn post_ship_slack(text: &str, also_operator: bool) {
     if let Some(ch) = env_nonempty("SLACK_DAILY_DIGEST_CHANNEL_ID") {
         channels.push(ch);
     }
-    if also_operator {
-        if let Some(ch) = env_nonempty("SLACK_ITCY_CHANNEL_ID") {
-            if !channels.contains(&ch) {
-                channels.push(ch);
-            }
-        }
+    if also_operator
+        && let Some(ch) = env_nonempty("SLACK_ITCY_CHANNEL_ID")
+        && !channels.contains(&ch)
+    {
+        channels.push(ch);
     }
     for channel in channels {
         if let Err(e) = post_message(&token, &channel, text).await {
@@ -245,7 +244,11 @@ pub async fn post_digest_channel(
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.press_title, &post.press_items).await?;
     tokio::time::sleep(POST_GAP).await;
-    post_thread(bot_token, channel, &post.rust_title, &post.rust_items).await?;
+    if post.rust_items.is_empty() {
+        post_message(bot_token, channel, &post.rust_title).await?;
+    } else {
+        post_thread(bot_token, channel, &post.rust_title, &post.rust_items).await?;
+    }
     tokio::time::sleep(POST_GAP).await;
     post_thread(bot_token, channel, &post.for_you_title, &post.for_you_items).await?;
     tokio::time::sleep(POST_GAP).await;

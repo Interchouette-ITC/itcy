@@ -641,9 +641,11 @@ mod tests {
             "2026/07/22/DRAFT-20260722-000001/meta.toml"
         );
         assert!(files.meta_toml.contains("kind = \"draft\""));
-        assert!(files
-            .meta_toml
-            .contains("draft_id = \"DRAFT-20260722-000001\""));
+        assert!(
+            files
+                .meta_toml
+                .contains("draft_id = \"DRAFT-20260722-000001\"")
+        );
         assert_eq!(
             branch_name_for_draft(&files.draft_id),
             "draft/DRAFT-20260722-000001"

@@ -9,13 +9,13 @@ use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::prompts::{
-    tweet_pack_note, tweet_user_message, AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_SYSTEM_CORE,
-    WHO_IS_WHO,
+    AI_CMO, CREATIVE_X, FORM_CRAFT_X, TWEET_SYSTEM_CORE, WHO_IS_WHO, tweet_pack_note,
+    tweet_user_message,
 };
 use crate::sources::embed::EmbedClient;
 use crate::sources::rag::{
-    begin_load_session_dir, checkpoint_building_pack, end_session_best_effort,
-    resolve_session_draft_id, run_load_phase, GroundedDraft, RagError,
+    GroundedDraft, RagError, begin_load_session_dir, checkpoint_building_pack,
+    end_session_best_effort, resolve_session_draft_id, run_load_phase,
 };
 use crate::sources::tweet_footer::{
     aerate_tweet_commentary, compose_tweet_message, ensure_tweet_cite_line, extract_brief_cite,
@@ -28,8 +28,7 @@ use crate::tools::ItcyTools;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
-const TWEET_SCRUB_RETRY_NOTE: &str =
-    "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite. \
+const TWEET_SCRUB_RETRY_NOTE: &str = "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite. \
 Do not paste the brief opening. Forbidden: not-just / not-about contrast lines \
 (\"It's not just X, it's Y\"). 3-4 aerated beats with 2-3 unique emoji.";
 
@@ -242,7 +241,54 @@ async fn run_tweet_phase(
     tools: Option<&ItcyTools>,
 ) -> Result<(String, CompletionTrace), RagError> {
     crate::sources::rag::log_pipeline_banner("TWEET (writer)");
-    let base = TweetWriterCtx {
+    let (content, mut trace) = {
+        let ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: None,
+        };
+        complete_tweet_writer(&ctx).await?
+    };
+    let mut result = {
+        let ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: None,
+        };
+        finalize_or_fit_tweet(&content, &ctx)
+    };
+    for attempt in 2..=TWEET_WRITER_ATTEMPTS {
+        let Err(err) = &result else { break };
+        warn!(error = %err, attempt, "load_tweet: writer output rejected; retrying writer");
+        let retry_note = format!(
+            "{TWEET_SCRUB_RETRY_NOTE}\nPrevious attempt rejected: {err}. Rewrite shorter complete sentences. Maximum two tweets of 280 weighted characters each, including handles, hashtags and URLs. Never clip a sentence."
+        );
+        let retry_ctx = TweetWriterCtx {
+            router,
+            subject,
+            research_pack,
+            pack_urls,
+            subject_https,
+            session_dir,
+            tools,
+            extra_pack_note: Some(&retry_note),
+        };
+        let (retry_content, retry_trace) = complete_tweet_writer(&retry_ctx).await?;
+        trace = trace.clone().accumulate(&retry_trace);
+        result = finalize_or_fit_tweet(&retry_content, &retry_ctx);
+    }
+    let mut body = result?;
+    let ctx = TweetWriterCtx {
         router,
         subject,
         research_pack,
@@ -252,25 +298,12 @@ async fn run_tweet_phase(
         tools,
         extra_pack_note: None,
     };
-    let (content, mut trace) = complete_tweet_writer(&base).await?;
-    let mut body = match finalize_tweet_candidate(&content, &base) {
-        Ok(body) => body,
-        Err(first_err) => {
-            warn!(error = %first_err, "load_tweet: scrub failed; retrying writer once");
-            let retry_note = format!("{TWEET_SCRUB_RETRY_NOTE}\nLength/layout error: {first_err}. Rewrite shorter complete sentences. Maximum two tweets of 280 weighted characters each, including handles, hashtags and URLs. Never clip a sentence.");
-            let retry_ctx = TweetWriterCtx {
-                extra_pack_note: Some(&retry_note),
-                ..base
-            };
-            let (retry_content, retry_trace) = complete_tweet_writer(&retry_ctx).await?;
-            trace = trace.clone().accumulate(&retry_trace);
-            finalize_tweet_candidate(&retry_content, &retry_ctx)?
-        }
-    };
-    body = enforce_required_quotes_on_tweet(&base, subject, body, &mut trace).await?;
-    body = finalize_tweet_candidate(&body, &base)?;
+    body = enforce_required_quotes_on_tweet(&ctx, subject, body, &mut trace).await?;
+    body = finalize_or_fit_tweet(&body, &ctx)?;
     Ok((body, trace))
 }
+
+const TWEET_WRITER_ATTEMPTS: usize = 3;
 
 fn finalize_tweet_candidate(content: &str, ctx: &TweetWriterCtx<'_>) -> Result<String, RagError> {
     let body = finalize_tweet_writer_body(content, ctx.subject)?;
@@ -278,6 +311,96 @@ fn finalize_tweet_candidate(content: &str, ctx: &TweetWriterCtx<'_>) -> Result<S
     let (assembled, _) = attach_tweet_cites(&body, ctx.pack_urls, "TWEET-validation", ctx.subject);
     crate::publish::tweet_texts_for_api(&assembled).map_err(|e| RagError::Store(e.to_string()))?;
     Ok(body)
+}
+
+/// Valid writer prose that only overflows the two-post layout keeps its own words: whole
+/// commentary sentences are dropped until it fits (TWEET-20261218-000323, 499 weighted).
+fn finalize_or_fit_tweet(content: &str, ctx: &TweetWriterCtx<'_>) -> Result<String, RagError> {
+    let err = match finalize_tweet_candidate(content, ctx) {
+        Ok(body) => return Ok(body),
+        Err(e) => e,
+    };
+    if !err.to_string().contains("cannot fit") {
+        return Err(err);
+    }
+    let Ok(scrubbed) = finalize_tweet_writer_body(content, ctx.subject) else {
+        return Err(err);
+    };
+    let Some(fitted) =
+        fit_tweet_by_dropping_sentences(&scrubbed, |c| finalize_tweet_candidate(c, ctx).is_ok())
+    else {
+        return Err(err);
+    };
+    info!(
+        before = scrubbed.chars().count(),
+        after = fitted.chars().count(),
+        "load_tweet: dropped whole sentences to fit two posts"
+    );
+    finalize_tweet_candidate(&fitted, ctx)
+}
+
+/// Drops whole sentences (never clips one) until `fits`. The opening sentence, hashtag lines
+/// and URL lines stay. Prefers the smallest single removal that fits, else drops the longest.
+fn fit_tweet_by_dropping_sentences(body: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    let mut current = body.to_string();
+    loop {
+        if fits(&current) {
+            return Some(current);
+        }
+        let spans = droppable_sentence_spans(&current);
+        if spans.is_empty() {
+            return None;
+        }
+        let candidates: Vec<(usize, String)> = spans
+            .iter()
+            .map(|&(s, e)| (e - s, remove_span_tidy(&current, s, e)))
+            .collect();
+        if let Some((_, fitted)) = candidates
+            .iter()
+            .filter(|(_, c)| fits(c))
+            .min_by_key(|(len, _)| *len)
+        {
+            return Some(fitted.clone());
+        }
+        let (_, longest) = candidates.into_iter().max_by_key(|(len, _)| *len)?;
+        current = longest;
+    }
+}
+
+fn droppable_sentence_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut prev = 0;
+    for end in crate::llm::prose::sentence_ends(text) {
+        let start = prev + (text[prev..end].len() - text[prev..end].trim_start().len());
+        prev = end;
+        let sentence = text[start..end].trim();
+        if start == 0
+            || text[..start].trim().is_empty()
+            || sentence.is_empty()
+            || sentence.starts_with('#')
+            || sentence.starts_with("https://")
+        {
+            continue;
+        }
+        spans.push((start, end));
+    }
+    spans
+}
+
+fn remove_span_tidy(text: &str, start: usize, end: usize) -> String {
+    let joined = format!("{}{}", &text[..start], &text[end..]);
+    let mut paragraphs: Vec<String> = Vec::new();
+    for para in joined.split("\n\n") {
+        let lines: Vec<String> = para
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !lines.is_empty() {
+            paragraphs.push(lines.join("\n"));
+        }
+    }
+    paragraphs.join("\n\n")
 }
 
 async fn enforce_required_quotes_on_tweet(
@@ -340,15 +463,15 @@ async fn complete_tweet_writer(
         .await
     {
         Ok((response, trace)) => {
-            if let Some(dir) = ctx.session_dir {
-                if let Err(e) = append_tweet_writer_response(
+            if let Some(dir) = ctx.session_dir
+                && let Err(e) = append_tweet_writer_response(
                     dir,
                     &trace,
                     &response.finish_reason,
                     &response.message.content,
-                ) {
-                    warn!(error = %e, dir = %dir.display(), "load_tweet: could not record writer response");
-                }
+                )
+            {
+                warn!(error = %e, dir = %dir.display(), "load_tweet: could not record writer response");
             }
             Ok((response.message.content, trace))
         }
@@ -590,15 +713,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_generated_tweet_is_retried_once_and_never_clipped() {
+    async fn invalid_generated_tweet_is_retried_and_never_clipped() {
         for recover in [true, false] {
             let long = "Rust tooling with no complete sentence ".repeat(20);
             let short =
                 "Rust makes builds predictable. 🦀\n\nBuilders inspect the change. 🦉\n\n#Rust";
-            let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from([
-                long.clone(),
-                if recover { short.to_string() } else { long },
-            ]))));
+            let replies = if recover {
+                vec![long, short.to_string()]
+            } else {
+                vec![long; TWEET_WRITER_ATTEMPTS]
+            };
+            let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from(replies))));
             let clients: HashMap<String, Arc<dyn LlmClient>> =
                 HashMap::from([("fixture".to_string(), client.clone() as Arc<dyn LlmClient>)]);
             let router = FailoverRouter::new(
@@ -615,7 +740,10 @@ mod tests {
             } else {
                 assert!(result.is_err());
             }
-            assert!(client.0.lock().unwrap().is_empty(), "exactly two attempts");
+            assert!(
+                client.0.lock().unwrap().is_empty(),
+                "bounded writer attempts"
+            );
         }
     }
 
@@ -660,14 +788,12 @@ mod tests {
         let invalid = "#AI #Chips #Titania\nhttps://ioplus.nl/en/posts/axelera-ai-in-talks-to-raise-400-million-more-";
         let valid = "Titania is Axelera AI's inference chip. 🦉\n\n#AI #Chips #Titania";
         for recover in [true, false] {
-            let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from([
-                invalid.to_string(),
-                if recover {
-                    valid.to_string()
-                } else {
-                    invalid.to_string()
-                },
-            ]))));
+            let replies = if recover {
+                vec![invalid.to_string(), valid.to_string()]
+            } else {
+                vec![invalid.to_string(); TWEET_WRITER_ATTEMPTS]
+            };
+            let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from(replies))));
             let clients: HashMap<String, Arc<dyn LlmClient>> =
                 HashMap::from([("fixture".to_string(), client.clone() as Arc<dyn LlmClient>)]);
             let router = FailoverRouter::new(
@@ -694,6 +820,63 @@ mod tests {
             }
             assert!(client.0.lock().unwrap().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn ace_overlong_writer_drops_whole_sentences_instead_of_failing() {
+        // TWEET-20261218-000323: entity retry, then 499 weighted chars → build failed.
+        let cite =
+            "https://bannedsocials.com/en/news/appeals-centre-europe-report-account-suspensions";
+        let subject = format!(
+            "key figures from ACE's latest transparency report 65000+ disputes received since \
+November 2024 43000 disputes between October 2025 and September 2026, cite {cite}"
+        );
+        let dropped_entity = "Appeals Centre Europe’s third transparency report 📜 shows a 74% overturn rate where reviews were possible, up from 59%. \n\nYet Meta still claims fewer suspensions than before while denying content in most cases for non-public material reasons. Users remain stuck waiting on platforms they can't access meaningfully. 😅\n\n#DSA #AccountSuspended #SocialMedia";
+        let overlong = "Appeals Centre Europe dropped 65,000+ disputes in its latest transparency report 📜. That includes a hefty 43,000 filed between October 2025 and September 2026 just for account suspensions.\n\nMeta actually shares more content than before, but the body says this remains an area where users often struggle to get meaningful outcomes 😅. For every 10 reviews they could access, platforms provided content in only some cases—leaving many appeals hanging. 🤷‍♂️\n\n#DSA #OpenSource";
+        let pack = vec![cite.to_string()];
+        let (raw_assembled, _) = attach_tweet_cites(overlong, &pack, "TWEET-x", &subject);
+        assert!(
+            crate::publish::tweet_texts_for_api(&raw_assembled).is_err(),
+            "fixture must reproduce the layout failure"
+        );
+        let client = Arc::new(SequenceWriter(Mutex::new(VecDeque::from([
+            dropped_entity.to_string(),
+            overlong.to_string(),
+        ]))));
+        let clients: HashMap<String, Arc<dyn LlmClient>> =
+            HashMap::from([("fixture".to_string(), client.clone() as Arc<dyn LlmClient>)]);
+        let router = FailoverRouter::new(
+            clients,
+            TaskChains::new().with_chain(
+                TaskKind::Draft,
+                vec![ChainCandidate::new("fixture", "fixture")],
+            ),
+        );
+        let (body, _) = run_tweet_phase(&router, &subject, "ACE report", &pack, true, None, None)
+            .await
+            .unwrap();
+        assert!(
+            client.0.lock().unwrap().is_empty(),
+            "no third writer call needed"
+        );
+        let (assembled, _) = attach_tweet_cites(&body, &pack, "TWEET-x", &subject);
+        let parts = crate::publish::tweet_texts_for_api(&assembled).unwrap();
+        assert!(parts.join(" ").contains(cite), "{parts:?}");
+        assert_eq!(
+            body,
+            "Appeals Centre Europe dropped 65,000+ disputes in its latest transparency report. 📜 That includes a hefty 43,000 filed between October 2025 and September 2026 just for account suspensions.\n\nMeta actually shares more content than before, but the body says this remains an area where users often struggle to get meaningful outcomes. 😅\n\n#DSA #OpenSource",
+            "only the whole 'For every 10 reviews…' sentence is dropped"
+        );
+    }
+
+    #[test]
+    fn fit_drops_nothing_when_no_droppable_sentence_exists() {
+        let one = "Only one sentence here about ACE disputes. 📜\n\n#DSA";
+        assert_eq!(fit_tweet_by_dropping_sentences(one, |_| false), None);
+        assert_eq!(
+            fit_tweet_by_dropping_sentences(one, |_| true).as_deref(),
+            Some(one)
+        );
     }
 
     #[test]
@@ -744,8 +927,7 @@ MSR/AzSRG just open-sourced nvx (), a uVM so stripped down, it's a minimalist AI
 
     #[test]
     fn scrub_and_validate_rejects_not_just_speed_one_liner() {
-        let raw =
-            "Pydantic Monty is a minimal interpreter in Rust, built for AI, not just speed.\n\n\
+        let raw = "Pydantic Monty is a minimal interpreter in Rust, built for AI, not just speed.\n\n\
 #Rust #AI #Security #Python";
         let err = scrub_and_validate_tweet_body(raw).unwrap_err();
         let msg = err.to_string();

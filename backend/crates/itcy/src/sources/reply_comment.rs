@@ -5,25 +5,25 @@
 //!
 //! `/accept` ships directly (no publications BAT PR).
 
-use crate::bat::store::{status, stored_from_payload, DraftPayload, DraftStore};
+use crate::bat::store::{DraftPayload, DraftStore, status, stored_from_payload};
 use crate::bat::submit::ensure_open_for_edit;
 use crate::llm::client::LlmMessage;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::llm::sanitize::sanitize_itcy_text;
 use crate::prompts::{
-    reply_rework_instruction_user_message, reply_rework_refresh_user_message,
-    tweet_reply_rework_instruction_user_message, tweet_reply_rework_refresh_user_message,
     REPLY_REWORK_INSTRUCTION_SYSTEM_CORE, REPLY_REWORK_REFRESH_SYSTEM_CORE,
     TWEET_REPLY_REWORK_INSTRUCTION_SYSTEM_CORE, TWEET_REPLY_REWORK_REFRESH_SYSTEM_CORE,
+    reply_rework_instruction_user_message, reply_rework_refresh_user_message,
+    tweet_reply_rework_instruction_user_message, tweet_reply_rework_refresh_user_message,
 };
 use crate::publish::{
-    activity_post_urn, parent_comment_urn, resolve_publish_mode_agile, ship_x_post,
-    LinkedInMcpClient, PublishMode, XPublishRequest,
+    LinkedInMcpClient, PublishMode, XPublishRequest, activity_post_urn, parent_comment_urn,
+    resolve_publish_mode_agile, ship_x_post,
 };
 use crate::sources::linkedin_comment::{
     draft_comment_reply_parts, ensure_one_emoji, parse_linkedin_comment_url, reply_echoes_parent,
 };
-use crate::sources::tweet_thread::{fits_x_limit, x_weighted_len, X_CHAR_LIMIT};
+use crate::sources::tweet_thread::{X_CHAR_LIMIT, fits_x_limit, x_weighted_len};
 use crate::sources::x_reply::{
     draft_tweet_reply_parts, normalize_x_reply, parse_x_reply_url, validate_x_reply_with_disclosure,
 };
@@ -101,10 +101,10 @@ pub fn next_reply_id(db_path: &Path, prefix: &str) -> Result<String, String> {
     if prefix != "CREPLY" && prefix != "XREPLY" {
         return Err(format!("unknown reply prefix `{prefix}`"));
     }
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create parent: {e}"))?;
-        }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create parent: {e}"))?;
     }
     let conn = open_configured(db_path).map_err(|e| e.to_string())?;
     conn.execute_batch(SEQ_SCHEMA)
@@ -436,7 +436,7 @@ async fn rewrite_reply(
     instructions: &str,
 ) -> Result<(String, crate::llm::client::CompletionTrace), String> {
     use crate::sources::draft_footer::{
-        classify_rework_mode, rework_collapsed_too_much, rework_verbatim_ban_phrases, ReworkMode,
+        ReworkMode, classify_rework_mode, rework_collapsed_too_much, rework_verbatim_ban_phrases,
     };
     let banned = rework_verbatim_ban_phrases(prior, instructions);
     match classify_rework_mode(instructions) {
@@ -629,7 +629,9 @@ An AI disclosure will be added separately and the whole post must fit 280 weight
                 trace.prompt_tokens,
                 trace.completion_tokens,
             ) {
-                feedback = format!("\n\n{error} Correct the reply while following the operator's instructions. Output only the reply, not the disclosure.");
+                feedback = format!(
+                    "\n\n{error} Correct the reply while following the operator's instructions. Output only the reply, not the disclosure."
+                );
                 continue;
             }
         }
@@ -917,13 +919,15 @@ mod tests {
             .unwrap();
         assert_eq!(reply, "A fresh idea for builders. 🦉");
         assert!(client.1.lock().unwrap()[1].contains("including AI disclosure"));
-        assert!(validate_x_reply_with_disclosure(
-            &reply,
-            &format!("reply-comment/rework | {}", trace.model_label()),
-            trace.prompt_tokens,
-            trace.completion_tokens
-        )
-        .is_ok());
+        assert!(
+            validate_x_reply_with_disclosure(
+                &reply,
+                &format!("reply-comment/rework | {}", trace.model_label()),
+                trace.prompt_tokens,
+                trace.completion_tokens
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1190,11 +1194,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("including AI disclosure"), "{error}");
-        assert!(DraftStore::open(&db)
-            .unwrap()
-            .get("XREPLY-1")
-            .unwrap()
-            .is_none());
+        assert!(
+            DraftStore::open(&db)
+                .unwrap()
+                .get("XREPLY-1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

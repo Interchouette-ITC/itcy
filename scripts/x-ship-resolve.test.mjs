@@ -95,7 +95,7 @@ test("XPOST-263 reply fills and submits the same active composer scope", () => {
   assert.ok(reply, "postReply missing");
   assert.match(reply[0], /const scope = await activeComposerScope\(replyPage\)/);
   assert.match(reply[0], /fillComposer\(replyPage, replyText, scope\)/);
-  assert.match(reply[0], /clickPost\(scope\)/);
+  assert.match(reply[0], /clickPost\(scope, replyText,/);
   assert.doesNotMatch(reply[0], /clickPost\(replyPage\)/);
 });
 

@@ -17,7 +17,7 @@ pub mod registry;
 pub mod router;
 pub mod sanitize;
 
-pub use agent::{chat_with_tools, ToolProvider, DEFAULT_MAX_TOOL_ROUNDS};
+pub use agent::{DEFAULT_MAX_TOOL_ROUNDS, ToolProvider, chat_with_tools};
 pub use client::{
     CompletionTrace, LlmClient, LlmError, LlmMessage, LlmResponse, LlmToolCall, LlmToolDef,
     LlmUsage,

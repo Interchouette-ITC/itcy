@@ -184,11 +184,7 @@ fn url_host(url_lower: &str) -> Option<&str> {
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host = host.split('@').next_back().unwrap_or(host);
     let host = host.split(':').next().unwrap_or(host);
-    if host.is_empty() {
-        None
-    } else {
-        Some(host)
-    }
+    if host.is_empty() { None } else { Some(host) }
 }
 
 /// True when the host looks like a real DNS name (`a.b`), not a prose token (`SUBJECT`).

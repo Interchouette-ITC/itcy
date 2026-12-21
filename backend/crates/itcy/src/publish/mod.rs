@@ -20,18 +20,18 @@ mod x;
 pub use audit::{PublishAuditError, PublishAuditRow, PublishAuditStore, PublishAuditWrite};
 pub use live::ProductionLinkedInPublisher;
 pub use mcp::{
-    activity_post_urn, linkedin_text_for_api, parent_comment_urn, LinkedInMcpClient,
-    McpLinkedInPublisher,
+    LinkedInMcpClient, McpLinkedInPublisher, activity_post_urn, linkedin_text_for_api,
+    parent_comment_urn,
 };
 pub use mcp_status::{
-    log_linkedin_mcp_status, probe_linkedin_mcp, run_linkedin_mcp_watch_loop, LinkedInMcpStatus,
+    LinkedInMcpStatus, log_linkedin_mcp_status, probe_linkedin_mcp, run_linkedin_mcp_watch_loop,
 };
 pub use mock::PlaygroundPublisher;
-pub use ship::{draft_id_from_body, ship_company_post, ShipOptions};
+pub use ship::{ShipOptions, draft_id_from_body, ship_company_post};
 pub(crate) use x::validate_x_reply_payload;
 pub use x::{
-    resolve_x_publish_mode, ship_x_post, tweet_preview_for_operator, tweet_text_for_api,
-    tweet_texts_for_api, XPublishRequest,
+    XPublishRequest, resolve_x_publish_mode, ship_x_post, tweet_preview_for_operator,
+    tweet_text_for_api, tweet_texts_for_api,
 };
 
 use async_trait::async_trait;
@@ -391,7 +391,10 @@ publish_mode = "production"
     impl EnvGuard {
         fn unset(key: &'static str) -> Self {
             let prev = std::env::var(key).ok();
-            std::env::remove_var(key);
+            // SAFETY: test helper; caller serializes env access around this guard.
+            unsafe {
+                std::env::remove_var(key);
+            }
             Self {
                 key: Some(key),
                 prev,
@@ -413,9 +416,12 @@ publish_mode = "production"
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             if let Some(key) = self.key {
-                match &self.prev {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
+                // SAFETY: restores the env captured when the guard was created.
+                unsafe {
+                    match &self.prev {
+                        Some(v) => std::env::set_var(key, v),
+                        None => std::env::remove_var(key),
+                    }
                 }
             }
             if let Some(cwd) = &self.prev_cwd {

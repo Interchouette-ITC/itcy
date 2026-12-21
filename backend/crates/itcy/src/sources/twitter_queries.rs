@@ -3,19 +3,17 @@
 
 //! Twitter search query pool for daily digest (committed TOML).
 //!
-//! Large pools are fine: [`plan_twitter_searches_from_pool`] / [`plan_twitter_searches_with_excludes`]
-//! pick up to [`MAX_SEARCHES_PER_RUN`] individual searches with even spacing across the
-//! ranked pool (day ordinal rotates daily). No OR-batching. Rust-ish queries get
+//! Every configured keyword runs daily, ranked by weight, without OR-batching.
+//! Rust-ish queries get
 //! shared `exclude` terms (gaming noise) appended as `-term`.
 
-use chrono::{Datelike, Local};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 const DEFAULT_REL: &str = "twitter_queries.toml";
-/// Max individual X searches per digest run.
+/// Max individual X searches for standalone search calls (not daily digests).
 pub const MAX_SEARCHES_PER_RUN: usize = 20;
 
 /// One search string the digest may run via `TwitterTool`.
@@ -144,7 +142,7 @@ pub struct PlannedSearch {
     pub weight: i32,
 }
 
-/// Daily plan: up to [`MAX_SEARCHES_PER_RUN`] individual searches.
+/// Daily plan: every distinct configured query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwitterSearchPlan {
     /// Individual X searches for this run (no OR packing).
@@ -154,36 +152,26 @@ pub struct TwitterSearchPlan {
 /// Plan from a loaded [`TwitterQueryPool`].
 #[must_use]
 pub fn plan_twitter_searches_from_pool(pool: &TwitterQueryPool) -> TwitterSearchPlan {
-    plan_twitter_searches_with_excludes(
-        &pool.queries,
-        &pool.excludes,
-        Local::now().ordinal() as usize,
-    )
+    plan_twitter_searches_with_excludes(&pool.queries, &pool.excludes)
 }
 
-/// Same as [`plan_twitter_searches_with_excludes`] with default excludes and an explicit day ordinal (tests).
-#[must_use]
-pub fn plan_twitter_searches_at(pool: &[TwitterQuery], day_ordinal: usize) -> TwitterSearchPlan {
-    plan_twitter_searches_with_excludes(pool, &default_excludes(), day_ordinal)
-}
-
-/// Build a plan with explicit excludes and day phase.
+/// Build a complete daily plan with explicit excludes.
 #[must_use]
 pub fn plan_twitter_searches_with_excludes(
     pool: &[TwitterQuery],
     excludes: &[String],
-    day_ordinal: usize,
 ) -> TwitterSearchPlan {
     let mut ranked = pool.to_vec();
     ranked.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.q.cmp(&b.q)));
-    let selected = spaced_sample(&ranked, MAX_SEARCHES_PER_RUN, day_ordinal);
+    let mut seen = HashSet::new();
     TwitterSearchPlan {
-        searches: selected
+        searches: ranked
             .into_iter()
             .map(|q| PlannedSearch {
                 q: apply_excludes_if_rustish(&q.q, excludes),
                 weight: q.weight,
             })
+            .filter(|s| seen.insert(s.q.to_ascii_lowercase()))
             .collect(),
     }
 }
@@ -214,9 +202,13 @@ pub fn apply_excludes_if_rustish(query: &str, excludes: &[String]) -> String {
     out
 }
 
-fn is_rustish_query(q: &str) -> bool {
-    let l = q.to_ascii_lowercase();
-    l.contains("rust") || l.contains("ratatui") || l.contains("#rust")
+pub(crate) fn is_rustish_query(q: &str) -> bool {
+    q.split_whitespace()
+        .filter(|term| !term.starts_with('-'))
+        .any(|term| {
+            let lower = term.to_ascii_lowercase();
+            lower.contains("rust") || lower.contains("ratatui")
+        })
 }
 
 fn default_excludes() -> Vec<String> {
@@ -233,35 +225,6 @@ pub fn query_for_log(q: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Evenly space `max` picks across `pool`; `day_ordinal` rotates the phase so a
-/// large pool gets fair coverage over days (not always the top weights only).
-fn spaced_sample(pool: &[TwitterQuery], max: usize, day_ordinal: usize) -> Vec<TwitterQuery> {
-    if pool.is_empty() || max == 0 {
-        return Vec::new();
-    }
-    if pool.len() <= max {
-        return pool.to_vec();
-    }
-    let n = pool.len();
-    let mut out = Vec::with_capacity(max);
-    let mut seen = HashSet::new();
-    for i in 0..max {
-        let idx = (day_ordinal.wrapping_add((i * n) / max)) % n;
-        if seen.insert(idx) {
-            out.push(pool[idx].clone());
-        }
-    }
-    let mut j = 0;
-    while out.len() < max && j < n {
-        let idx = (day_ordinal.wrapping_add(j)) % n;
-        if seen.insert(idx) {
-            out.push(pool[idx].clone());
-        }
-        j += 1;
-    }
-    out
 }
 
 fn default_twitter_queries() -> Vec<TwitterQuery> {
@@ -299,7 +262,7 @@ mod tests {
         assert!(pool.queries.iter().any(|q| q.q.contains("x402")));
         assert!(
             pool.queries.len() >= 20,
-            "keyword pool must be at least 20 (max {MAX_SEARCHES_PER_RUN} searches/run)"
+            "keyword pool must include the curated search topics"
         );
         assert!(pool.excludes.iter().any(|e| e.contains("RustGame")));
     }
@@ -307,28 +270,36 @@ mod tests {
     #[test]
     fn small_pool_runs_all() {
         let pool = default_twitter_queries();
-        let plan = plan_twitter_searches_at(&pool, 1);
+        let plan = plan_twitter_searches_with_excludes(&pool, &default_excludes());
         assert_eq!(plan.searches.len(), pool.len());
         assert!(!plan.searches.iter().any(|s| s.q.contains(" OR ")));
     }
 
     #[test]
-    fn spaced_sample_caps_and_rotates() {
-        let pool: Vec<TwitterQuery> = (0..40)
+    fn daily_plan_runs_every_keyword_once_without_rotation() {
+        let mut pool: Vec<TwitterQuery> = (0..40)
             .map(|i| TwitterQuery {
-                q: format!("term{i}"),
+                q: format!("rust term{i}"),
                 weight: 5,
             })
             .collect();
-        let a = plan_twitter_searches_at(&pool, 1);
-        let b = plan_twitter_searches_at(&pool, 2);
-        assert_eq!(a.searches.len(), MAX_SEARCHES_PER_RUN);
-        assert_eq!(b.searches.len(), MAX_SEARCHES_PER_RUN);
-        assert_ne!(a.searches, b.searches);
-        let ia = pool.iter().position(|q| q.q == a.searches[0].q).unwrap();
-        let last = a.searches.len() - 1;
-        let ib = pool.iter().position(|q| q.q == a.searches[last].q).unwrap();
-        assert!(ia.abs_diff(ib) >= 4);
+        pool.push(TwitterQuery {
+            q: "casper network".into(),
+            weight: 8,
+        });
+        pool.push(pool[0].clone());
+        let plan = plan_twitter_searches_with_excludes(&pool, &default_excludes());
+        assert_eq!(plan.searches.len(), 41);
+        for query in &pool {
+            assert_eq!(
+                plan.searches
+                    .iter()
+                    .filter(|search| search.q
+                        == apply_excludes_if_rustish(&query.q, &default_excludes()))
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

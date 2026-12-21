@@ -35,8 +35,8 @@ impl CorpusSearch {
             .ok_or_else(|| {
                 LlmError::ToolProvider("corpus_search requires {\"query\": \"...\"}".into())
             })?;
-        let result = match retrieve_for_subject(&self.db_path, self.embed.as_ref(), query, 5).await
-        {
+
+        match retrieve_for_subject(&self.db_path, self.embed.as_ref(), query, 5).await {
             Ok(chunks) => {
                 let mut out = String::from(
                     "Corpus hits (VOICE / HISTORY only - already ingested).\n\
@@ -57,8 +57,7 @@ Research cites come from web_search EXTRACTED publisher links only.\n",
                 Ok(out)
             }
             Err(e) => Ok(format!("No corpus hits for `{query}`: {e}")),
-        };
-        result
+        }
     }
 }
 

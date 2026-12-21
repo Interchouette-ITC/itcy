@@ -4,14 +4,14 @@
 //! Submit / retry BAT for Post PRs (`<POST-id>/` on the posts branch) and org drafts mirror.
 
 use crate::bat::github::{
-    bat_pr_title, post_pr_body, xpost_pr_body, BatGithubConfig, GithubClient, GithubError,
-    OpenedPr, RepoFile,
+    BatGithubConfig, GithubClient, GithubError, OpenedPr, RepoFile, bat_pr_title, post_pr_body,
+    xpost_pr_body,
 };
 use crate::bat::pack::{
     branch_name_for_post, branch_name_for_xpost, draft_id_to_post_id, pack_post_files,
     pack_xpost_files, tweet_id_to_xpost_id,
 };
-use crate::bat::store::{status, DraftStore, DraftStoreError, StoredDraft};
+use crate::bat::store::{DraftStore, DraftStoreError, StoredDraft, status};
 use std::path::Path;
 use thiserror::Error;
 
@@ -463,17 +463,17 @@ async fn resolve_existing_pr(
     branch: &str,
     expected_owner: &str,
 ) -> Result<Option<OpenedPr>, BatSubmitError> {
-    if let Some(n) = draft.fork_pr_number {
-        if !draft.fork_pr_url.is_empty() {
-            let same_host = crate::bat::github::github_owner_from_pr_url(&draft.fork_pr_url)
-                .is_some_and(|o| o.eq_ignore_ascii_case(expected_owner));
-            if same_host {
-                return Ok(Some(OpenedPr {
-                    number: n,
-                    html_url: draft.fork_pr_url.clone(),
-                    branch: branch.to_string(),
-                }));
-            }
+    if let Some(n) = draft.fork_pr_number
+        && !draft.fork_pr_url.is_empty()
+    {
+        let same_host = crate::bat::github::github_owner_from_pr_url(&draft.fork_pr_url)
+            .is_some_and(|o| o.eq_ignore_ascii_case(expected_owner));
+        if same_host {
+            return Ok(Some(OpenedPr {
+                number: n,
+                html_url: draft.fork_pr_url.clone(),
+                branch: branch.to_string(),
+            }));
         }
     }
     Ok(client.find_open_pr_by_head(expected_owner, branch).await?)

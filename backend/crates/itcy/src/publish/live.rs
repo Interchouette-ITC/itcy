@@ -8,8 +8,8 @@
 //! errors at publish time, not as a silent playground.
 
 use super::{
-    resolve_linkedin_organization_id, PublishError, PublishMode, PublishRequest, PublishResult,
-    Publisher, CM_API_VERSION,
+    CM_API_VERSION, PublishError, PublishMode, PublishRequest, PublishResult, Publisher,
+    resolve_linkedin_organization_id,
 };
 use crate::sources::resolve_linkedin_access_token;
 use crate::sources::url_hygiene::LINKEDIN_REST_POSTS_URL;

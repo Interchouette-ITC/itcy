@@ -103,10 +103,10 @@ fn title_looks_like_not_found(title: &str) -> bool {
 }
 
 fn document_title_for_soft_404(lower_html: &str) -> Option<String> {
-    if let Some(t) = extract_html_title(lower_html) {
-        if !t.is_empty() {
-            return Some(t);
-        }
+    if let Some(t) = extract_html_title(lower_html)
+        && !t.is_empty()
+    {
+        return Some(t);
     }
     extract_og_title(lower_html).filter(|t| !t.is_empty())
 }
@@ -404,7 +404,7 @@ Refuse draft/tweet with Link:0. Retry with a live publisher URL, or `/draft_abou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::get, Router};
+    use axum::{Router, routing::get};
     use std::net::SocketAddr;
 
     #[test]
@@ -660,12 +660,10 @@ mod tests {
     fn require_link_options_floor_rejects_empty_and_scheme_only() {
         // DRAFT-20260831-000137: soft-warn alone saved Link:0 after http:// / https:// SERP junk.
         assert!(require_link_options_floor(&[]).is_err());
-        assert!(require_link_options_floor(&[
-            "http://".into(),
-            "https://".into(),
-            "https://".into(),
-        ])
-        .is_err());
+        assert!(
+            require_link_options_floor(&["http://".into(), "https://".into(), "https://".into(),])
+                .is_err()
+        );
         let three = vec![
             "https://labs.sogeti.com/a".into(),
             "https://decrypt.co/1".into(),
@@ -691,8 +689,7 @@ mod tests {
 
     #[test]
     fn propose_serp_junk_cannot_satisfy_link_floor() {
-        let propose =
-            "Propose one company-page LinkedIn post from corpus memory on this subject.\n\n\
+        let propose = "Propose one company-page LinkedIn post from corpus memory on this subject.\n\n\
 Corpus grounding:\ncontext quality mush";
         let q = crate::sources::tweet_footer::web_search_query(
             "agentic coding 2026 practical guide big",
@@ -739,8 +736,8 @@ Corpus grounding:\ncontext quality mush";
     #[tokio::test]
     async fn require_ship_cite_does_not_probe_blocked_or_unreachable_links() {
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         };
 
         let requests = Arc::new(AtomicUsize::new(0));

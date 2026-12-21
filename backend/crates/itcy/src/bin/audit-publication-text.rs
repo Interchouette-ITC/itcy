@@ -3,7 +3,7 @@
 
 //! Read-only audit of existing publication text. JSON lines; never edits stored content.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use itcy::llm::prose::normalize_publication_prose;
 use itcy::sources::tweet_thread::{layout_x_thread, x_weighted_len};
 use rusqlite::{Connection, OpenFlags};
@@ -71,6 +71,8 @@ fn main() -> Result<()> {
             );
         }
     }
-    eprintln!("Inspected {inspected} records; {affected} require review. Read-only; no content changed. Stored text is not proof of the text actually published.");
+    eprintln!(
+        "Inspected {inspected} records; {affected} require review. Read-only; no content changed. Stored text is not proof of the text actually published."
+    );
     Ok(())
 }

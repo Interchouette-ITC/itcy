@@ -162,10 +162,10 @@ fn header_first(req: Option<&InspectRequest>, name: &str) -> String {
         return String::new();
     };
     for (k, v) in headers {
-        if k.eq_ignore_ascii_case(name) {
-            if let Some(first) = v.first() {
-                return first.clone();
-            }
+        if k.eq_ignore_ascii_case(name)
+            && let Some(first) = v.first()
+        {
+            return first.clone();
         }
     }
     String::new()

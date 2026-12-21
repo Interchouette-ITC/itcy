@@ -6,8 +6,8 @@
 use crate::llm::client::LlmMessage;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::llm::sanitize::{count_emoji, expand_emoji_shortcodes, sanitize_itcy_text};
-use crate::prompts::{comment_reply_user_message, COMMENT_REPLY_SYSTEM_CORE};
-use crate::sources::enrich::{TorPageFetcher, TorSocksFetcher, DEFAULT_TOR_SOCKS};
+use crate::prompts::{COMMENT_REPLY_SYSTEM_CORE, comment_reply_user_message};
+use crate::sources::enrich::{DEFAULT_TOR_SOCKS, TorPageFetcher, TorSocksFetcher};
 use crate::sources::html::html_to_text;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -70,11 +70,7 @@ fn extract_activity_id(s: &str) -> Option<String> {
     let start = s.find(marker)?;
     let rest = &s[start + marker.len()..];
     let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    if id.is_empty() { None } else { Some(id) }
 }
 
 fn extract_query_value(url: &str, key: &str) -> Option<String> {
@@ -99,12 +95,12 @@ fn percent_decode_lite(s: &str) -> String {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let hi = (bytes[i + 1] as char).to_digit(16);
             let lo = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(a), Some(b)) = (hi, lo) {
-                if let Ok(byte) = u8::try_from((a << 4) | b) {
-                    out.push(char::from(byte));
-                    i += 3;
-                    continue;
-                }
+            if let (Some(a), Some(b)) = (hi, lo)
+                && let Ok(byte) = u8::try_from((a << 4) | b)
+            {
+                out.push(char::from(byte));
+                i += 3;
+                continue;
             }
         }
         out.push(bytes[i] as char);
@@ -119,11 +115,7 @@ fn parse_fsd_comment_id(raw: &str) -> Option<String> {
     let start = decoded.find("fsd_comment:(")?;
     let rest = &decoded[start + "fsd_comment:(".len()..];
     let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    if id.is_empty() { None } else { Some(id) }
 }
 
 /// Pull full parent post + comment from guest HTML (JSON-LD first, then visible text).

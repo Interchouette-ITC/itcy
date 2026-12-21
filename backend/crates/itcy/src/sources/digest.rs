@@ -4,7 +4,7 @@
 //! Daily subject digest store + builder (live hubs + Twitter tool).
 
 use crate::sources::ingest::{HttpPageFetcher, HttpThenPublicPlaywright, PageFetcher};
-use crate::sources::live_sites::{load_live_sites, LiveSite};
+use crate::sources::live_sites::{LiveSite, load_live_sites};
 use crate::sources::twitter::{TwitterHit, TwitterTool};
 use crate::sqlite::open_configured;
 use chrono::{Days, Local, NaiveDate};
@@ -45,9 +45,9 @@ const RECENT_ITEM_KEYS: &str = include_str!(concat!(
     "/../../../sql/digest_recent_item_keys.sql"
 ));
 
-const MAX_SITE_ITEMS: usize = 20;
+const MAX_SITE_ITEMS: usize = 40;
 const MAX_TWITTER_ITEMS: usize = 20;
-const MAX_RUST_ITEMS: usize = 20;
+const MAX_RUST_ITEMS: usize = 60;
 const MAX_FOR_YOU_ITEMS: usize = 20;
 const MAX_FOLLOWING_ITEMS: usize = 20;
 const MAX_ITC_ITEMS: usize = 10;
@@ -55,8 +55,8 @@ const MAX_PER_HUB: usize = 2;
 const HUB_CANDIDATES: usize = 24;
 /// Scan ceiling per hub extract (`DoS` guard only; not a freshness knob).
 const HUB_LINK_SCAN_MAX: usize = 100;
-/// Over-fetch press so listing drops after blurbs can still fill PRESS 20.
-const PRESS_POOL: usize = 40;
+/// Over-fetch press so listing drops after blurbs can still fill the section.
+const PRESS_POOL: usize = MAX_SITE_ITEMS * 2;
 /// Search-lane author spam cap (home lanes have no author hard-cap).
 const MAX_SEARCH_PER_AUTHOR: usize = 2;
 /// Fair mix: at most this many hits kept per planned search query in the first pass.
@@ -105,13 +105,15 @@ pub fn digest_propose_brief(it: &DigestItem) -> (String, String) {
     } else {
         detail.to_string()
     };
-    if let Some(url) = it.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        if !instructions.contains(url) {
-            if !instructions.is_empty() {
-                instructions.push_str("\n\n");
-            }
-            instructions.push_str(url);
+    if let Some(url) = it.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+        && !instructions.contains(url)
+    {
+        if !instructions.is_empty() {
+            instructions.push_str("\n\n");
         }
+        // Marked so card-text URLs (`on https://crates.io/`) do not outrank the item URL.
+        instructions.push_str("cite ");
+        instructions.push_str(url);
     }
     (topic, instructions)
 }
@@ -492,7 +494,11 @@ pub fn digest_slack_post(rec: &DigestRecord) -> DigestSlackPost {
             .into_iter()
             .map(|it| format_digest_item(it, &rec.digest_id))
             .collect(),
-        rust_title: format!("```\nRUST {n}\n```", n = rust.len()),
+        rust_title: if rust.is_empty() {
+            "```\nRUST 0\n```\nNo Rust research found; check X search and digest warnings.".into()
+        } else {
+            format!("```\nRUST {n}\n```", n = rust.len())
+        },
         rust_items: rust
             .into_iter()
             .map(|it| format_digest_item(it, &rec.digest_id))
@@ -530,10 +536,8 @@ pub fn digest_slack_messages(rec: &DigestRecord) -> Vec<String> {
         out.push(post.press_title);
         out.extend(with_item_grey_bars(&post.press_items));
     }
-    if !post.rust_items.is_empty() {
-        out.push(post.rust_title);
-        out.extend(with_item_grey_bars(&post.rust_items));
-    }
+    out.push(post.rust_title);
+    out.extend(with_item_grey_bars(&post.rust_items));
     if !post.for_you_items.is_empty() {
         out.push(post.for_you_title);
         out.extend(with_item_grey_bars(&post.for_you_items));
@@ -587,10 +591,33 @@ pub fn format_org_draft_pr_notice(draft_id: &str, pr_url: &str) -> String {
 /// Slack after mock/live ship failed (promote still stands).
 #[must_use]
 pub fn format_ship_fail(post_id: &str, error: &str) -> String {
+    let reason = clarify_bat_or_ship_error(error);
     format!(
         "*Ship failed* `{post_id}`\n{}",
-        clarify_bat_or_ship_error(error)
+        link_ship_root_for_slack(&reason)
     )
+}
+
+fn link_ship_root_for_slack(reason: &str) -> String {
+    let Some((before, rest)) = reason.split_once("url=https://x.com/") else {
+        return reason.into();
+    };
+    let Some((handle, after_handle)) = rest.split_once("/status/") else {
+        return reason.into();
+    };
+    if handle.is_empty()
+        || !handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return reason.into();
+    }
+    let id_len = after_handle.bytes().take_while(u8::is_ascii_digit).count();
+    if id_len == 0 {
+        return reason.into();
+    }
+    let (id, suffix) = after_handle.split_at(id_len);
+    format!("{before}url=<https://x.com/{handle}/status/{id}>{suffix}")
 }
 
 /// Slack when Approve wake could not finish promote + ship.
@@ -670,12 +697,12 @@ fn clip_reason(s: &str, max: usize) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`DigestError`] when persistence fails (lane fetch failures are skipped).
+/// Returns [`DigestError`] when persistence or X collection fails.
 pub async fn build_daily_digest(db_path: &Path) -> Result<DigestRecord, DigestError> {
     let seen = load_prior_day_seen_keys(db_path)?;
     let mut candidates: Vec<Candidate> = Vec::new();
     candidates.extend(collect_live_site_candidates(&seen).await);
-    candidates.extend(collect_twitter_candidates().await);
+    candidates.extend(collect_twitter_candidates().await?);
     candidates.extend(collect_itc_lane_candidates().await);
 
     classify_rust_search_candidates(&mut candidates);
@@ -1030,11 +1057,12 @@ fn feed_entry_link(block: &str) -> Option<String> {
         if tag_l.contains("rel=\"self\"") || tag_l.contains("rel='self'") {
             continue;
         }
-        if let Some(href) = attr_value(tag, "href") {
-            if href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/')
-            {
-                return Some(href);
-            }
+        if let Some(href) = attr_value(tag, "href")
+            && (href.starts_with("http://")
+                || href.starts_with("https://")
+                || href.starts_with('/'))
+        {
+            return Some(href);
         }
         // RSS 2.0: <link>https://…</link>
         if !tag_l.contains("href=") {
@@ -1411,11 +1439,7 @@ fn path_last_segment(url: &str) -> Option<&str> {
         .split_once('/')
         .map_or("", |(_, p)| p);
     let seg = path.trim_matches('/').rsplit('/').next().unwrap_or("");
-    if seg.is_empty() {
-        None
-    } else {
-        Some(seg)
-    }
+    if seg.is_empty() { None } else { Some(seg) }
 }
 
 fn is_listing_seo_copy(title: &str, detail: &str) -> bool {
@@ -1515,25 +1539,12 @@ fn absolutize(hub: &str, href: &str) -> Option<String> {
     None
 }
 
-async fn collect_twitter_candidates() -> Vec<Candidate> {
-    let tool = match TwitterTool::from_disk() {
-        Ok(t) => t,
-        Err(e) => {
-            info!(error = %e, "digest: twitter tool skipped");
-            return Vec::new();
-        }
-    };
+async fn collect_twitter_candidates() -> Result<Vec<Candidate>, DigestError> {
+    let tool = TwitterTool::from_disk()
+        .map_err(|e| DigestError::Other(format!("X collection unavailable: {e}")))?;
     info!("{}", tool.creds().status_line());
-    let pool = match crate::sources::load_twitter_query_pool() {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "digest: twitter_queries.toml failed; using empty pool");
-            crate::sources::TwitterQueryPool {
-                queries: Vec::new(),
-                excludes: Vec::new(),
-            }
-        }
-    };
+    let pool = crate::sources::load_twitter_query_pool()
+        .map_err(|e| DigestError::Other(format!("X search configuration failed: {e}")))?;
     let plan = crate::sources::plan_twitter_searches_from_pool(&pool);
     let weight_by_q: std::collections::HashMap<String, i32> = plan
         .searches
@@ -1549,7 +1560,7 @@ async fn collect_twitter_candidates() -> Vec<Candidate> {
         pool = pool.queries.len(),
         searches = plan.searches.len(),
         queries = ?log_queries,
-        "digest: twitter search plan (spaced sample)"
+        "digest: twitter search plan (all configured keywords)"
     );
     let mut out = Vec::new();
     match tool.digest_pulse(&search_strings).await {
@@ -1574,9 +1585,14 @@ async fn collect_twitter_candidates() -> Vec<Candidate> {
                 out.push(hit_to_candidate(h, weight));
             }
         }
-        Err(e) => warn!(error = %e, "digest: twitter pulse failed"),
+        Err(e) => return Err(DigestError::Other(format!("X collection failed: {e}"))),
     }
-    out
+    if out.is_empty() {
+        return Err(DigestError::Other(
+            "X collection returned no readable posts; digest was not saved".into(),
+        ));
+    }
+    Ok(out)
 }
 
 fn weight_for_hit(query: &str, map: &std::collections::HashMap<String, i32>) -> i32 {
@@ -1787,12 +1803,50 @@ fn classify_rust_search_candidates(items: &mut [Candidate]) {
     for candidate in items {
         if candidate.lane == "twitter" && is_rust_research(&candidate.title, &candidate.detail) {
             candidate.lane = "rust".into();
+            candidate.weight += rust_research_quality(&candidate.title, &candidate.detail);
         }
     }
 }
 
+fn rust_post_text<'a>(title: &'a str, detail: &'a str) -> &'a str {
+    if detail.trim().is_empty() {
+        title.split_once(" · ").map_or(title, |(_, body)| body)
+    } else {
+        detail
+    }
+}
+
+fn rust_research_quality(title: &str, detail: &str) -> i32 {
+    let text = rust_post_text(title, detail).to_ascii_lowercase();
+    let prose = text
+        .split_whitespace()
+        .filter(|term| !term.starts_with(['#', '@']) && !term.starts_with("http"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let concrete = [
+        "release",
+        "shipped",
+        "crate",
+        "library",
+        "benchmark",
+        "compiler",
+        "tutorial",
+        "rfc",
+    ]
+    .iter()
+    .any(|term| prose.contains(term));
+    let linked = text.contains("https://") || text.contains("http://");
+    i32::from(concrete) * 10 + i32::from(linked) * 10
+}
+
 fn is_rust_research(title: &str, detail: &str) -> bool {
-    let text = format!("{title} {detail}").to_ascii_lowercase();
+    let body = rust_post_text(title, detail);
+    let text = body
+        .split_whitespace()
+        .filter(|term| !term.starts_with("http"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
     let words: HashSet<&str> = text
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
@@ -1800,7 +1854,7 @@ fn is_rust_research(title: &str, detail: &str) -> bool {
     if ["rustlang", "rustc", "ratatui"]
         .iter()
         .any(|word| words.contains(word))
-        || text.contains("crates.io")
+        || body.contains("crates.io/")
         || text.contains("cargo.toml")
     {
         return true;
@@ -1840,6 +1894,13 @@ fn is_rust_research(title: &str, detail: &str) -> bool {
             "compiler",
             "developer",
             "developers",
+            "dev",
+            "devs",
+            "engineer",
+            "engineers",
+            "hiring",
+            "job",
+            "jobs",
             "framework",
             "library",
             "libraries",
@@ -1889,7 +1950,8 @@ fn dedupe_twitter_near_body(items: &mut Vec<Candidate>) {
         }
         let fp = tweet_body_fingerprint(&c.detail);
         if fp.len() < 40 {
-            return true;
+            let exact = normalize_digest_title(&c.detail);
+            return exact.is_empty() || seen.insert(format!("exact:{exact}"));
         }
         seen.insert(fp)
     });
@@ -1934,10 +1996,10 @@ fn dedupe_twitter_search_authors(items: &mut Vec<Candidate>) {
 }
 
 fn twitter_author_key(c: &Candidate) -> Option<String> {
-    if let Some(u) = c.url.as_deref() {
-        if let Some(h) = handle_from_status_url(u) {
-            return Some(h);
-        }
+    if let Some(u) = c.url.as_deref()
+        && let Some(h) = handle_from_status_url(u)
+    {
+        return Some(h);
     }
     twitter_author_key_from_title(&c.title)
 }
@@ -1974,11 +2036,15 @@ fn dedupe_candidates(items: &mut Vec<Candidate>) {
     let mut seen_title = std::collections::HashSet::new();
     items.retain(|c| {
         if let Some(u) = &c.url {
-            if !seen_url.insert(u.clone()) {
+            let key = crate::sources::url_hygiene::x_status_id(u).map_or_else(
+                || normalize_digest_url(&canonicalize_article_url(u)),
+                |id| format!("x-status:{id}"),
+            );
+            if !seen_url.insert(key) {
                 return false;
             }
         }
-        let key = c.title.to_ascii_lowercase();
+        let key = normalize_digest_title(&c.title);
         seen_title.insert(key)
     });
 }
@@ -2137,6 +2203,21 @@ mod tests {
     }
 
     #[test]
+    fn ship_fail_slack_excludes_semicolon_from_root_link() {
+        let error = r#"publish: Brave X post failed: {"ok":false,"detail":"partial X thread: root=123 url=https://x.com/interchouette/status/123; reply 456 could not be confirmed under parent 123; do not repost root"}"#;
+        let out = format_ship_fail("XPOST-1", error);
+        assert!(
+            out.contains("url=<https://x.com/interchouette/status/123>; reply"),
+            "{out}"
+        );
+        assert!(out.contains("do not repost root"), "{out}");
+        assert_eq!(
+            link_ship_root_for_slack("url=https://x.com/not-a-status; error"),
+            "url=https://x.com/not-a-status; error"
+        );
+    }
+
+    #[test]
     fn bat_fail_slack_names_org_drafts_protection() {
         // DRAFT-20260829-000132: Approve merged posts PR then Contents put 409; no Slack reason.
         let api = r#"github api: put 2026/08/29/DRAFT-20260829-000132/body.md: {"message":"Could not create file: Changes must be made through a pull request.","documentation_url":"https://docs.github.com/articles/about-protected-branches","status":"409"}"#;
@@ -2265,12 +2346,16 @@ mod tests {
 </channel></rss>"#;
         let links = extract_article_links(xml, "https://decrypt.co/feed");
         assert_eq!(links.len(), 1);
-        assert!(links[0]
-            .0
-            .contains("/375726/trump-world-liberty-bank-charter-usd1-stablecoin"));
-        assert!(!links
-            .iter()
-            .any(|(u, _)| u.contains("artificial-intelligence")));
+        assert!(
+            links[0]
+                .0
+                .contains("/375726/trump-world-liberty-bank-charter-usd1-stablecoin")
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|(u, _)| u.contains("artificial-intelligence"))
+        );
     }
 
     #[test]
@@ -2688,8 +2773,98 @@ mod tests {
     }
 
     #[test]
-    fn press_listing_drop_keeps_twenty_from_pool() {
-        let mut items: Vec<DigestItem> = (0..25)
+    fn dedupe_removes_cross_section_status_aliases_and_reposted_bodies() {
+        let mut items = vec![
+            cand(
+                "Rust code release",
+                "https://x.com/ada/status/123",
+                "rust",
+                10,
+            ),
+            cand(
+                "Home copy",
+                "https://twitter.com/Ada/status/123?s=20",
+                "for_you",
+                8,
+            ),
+            cand(
+                "Following copy",
+                "https://x.com/i/web/status/123",
+                "following",
+                8,
+            ),
+            cand(
+                "Short repost",
+                "https://x.com/bea/status/124",
+                "following",
+                8,
+            ),
+            cand(
+                "Search repost",
+                "https://x.com/cat/status/125",
+                "twitter",
+                9,
+            ),
+            cand(
+                "Distinct post",
+                "https://x.com/dan/status/126",
+                "twitter",
+                9,
+            ),
+        ];
+        items[0].detail = "Rust crate released".into();
+        items[3].detail = "  Rust  crate RELEASED ".into();
+        items[4].detail = "Rust crate released".into();
+        items[5].detail = "Different Rust crate".into();
+        dedupe_twitter_near_body(&mut items);
+        dedupe_candidates(&mut items);
+        let mixed = take_lane_mix(items);
+        assert_eq!(
+            mixed
+                .iter()
+                .map(|c| (c.lane.as_str(), c.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("rust", "Rust code release"), ("twitter", "Distinct post")]
+        );
+    }
+
+    #[test]
+    fn dedupe_removes_cross_section_article_tracking_urls_and_title_variants() {
+        let mut items = vec![
+            cand(
+                "Rust article",
+                "https://Example.com/rust-article",
+                "live_site",
+                8,
+            ),
+            cand(
+                "Project article copy",
+                "https://example.com/rust-article/?utm_source=x#intro",
+                "itc_draft",
+                8,
+            ),
+            cand(
+                "  RUST   article ",
+                "https://other.example.com/story",
+                "itc_tweet",
+                8,
+            ),
+            cand(
+                "Distinct project",
+                "https://example.com/project",
+                "itc_tweet",
+                8,
+            ),
+        ];
+        dedupe_candidates(&mut items);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].lane, "live_site");
+        assert_eq!(items[1].title, "Distinct project");
+    }
+
+    #[test]
+    fn press_listing_drop_keeps_forty_from_pool() {
+        let mut items: Vec<DigestItem> = (0..50)
             .map(|i| DigestItem {
                 idx: i + 1,
                 title: format!("solid article title number {i:02} long enough"),
@@ -2709,10 +2884,12 @@ mod tests {
         items[1].detail = "Stay up to speed on the rapid advancement of AI technology.".into();
         drop_listing_press_items(&mut items);
         items.truncate(MAX_SITE_ITEMS);
-        assert_eq!(items.len(), MAX_SITE_ITEMS);
-        assert!(!items
-            .iter()
-            .any(|it| is_listing_seo_copy(&it.title, &it.detail)));
+        assert_eq!(items.len(), 40);
+        assert!(
+            !items
+                .iter()
+                .any(|it| is_listing_seo_copy(&it.title, &it.detail))
+        );
     }
 
     #[test]
@@ -2804,14 +2981,14 @@ mod tests {
     #[test]
     fn rust_search_has_independent_capacity_and_author_limit() {
         let mut items = Vec::new();
-        for i in 0..25 {
+        for i in 0..75 {
             let mut rust = cand(
                 &format!("Rust library {i}"),
                 &format!("https://x.com/rust{i}/status/{i}"),
                 "twitter",
                 9,
             );
-            rust.query = format!("rust query {}", i % 4);
+            rust.query = format!("rust query {}", i % 23);
             items.push(rust);
             items.push(cand(
                 &format!("AI article {i}"),
@@ -2826,6 +3003,15 @@ mod tests {
         assert_eq!(
             mixed.iter().filter(|c| c.lane == "rust").count(),
             MAX_RUST_ITEMS
+        );
+        assert_eq!(
+            mixed
+                .iter()
+                .filter(|c| c.lane == "rust")
+                .map(|c| &c.query)
+                .collect::<HashSet<_>>()
+                .len(),
+            23
         );
         assert_eq!(
             mixed.iter().filter(|c| c.lane == "twitter").count(),
@@ -2845,6 +3031,55 @@ mod tests {
             same_author.iter().filter(|c| c.lane == "twitter").count(),
             2
         );
+    }
+
+    #[test]
+    fn rust_selection_keeps_hiring_and_hashtags_and_prefers_concrete_results() {
+        let mut items = vec![
+            cand(
+                "I use Rust programming language for side projects",
+                "https://x.com/ada/status/1",
+                "twitter",
+                10,
+            ),
+            cand(
+                "Released a Rust library with benchmarks https://github.com/bea/project",
+                "https://x.com/bea/status/2",
+                "twitter",
+                5,
+            ),
+            cand(
+                "Hiring Rust engineers #Rust #Jobs",
+                "https://x.com/cat/status/3",
+                "twitter",
+                8,
+            ),
+            cand(
+                "#RustLang #OpenSource",
+                "https://x.com/dan/status/4",
+                "twitter",
+                5,
+            ),
+        ];
+        for item in &mut items {
+            item.query = "rust programming".into();
+        }
+        classify_rust_search_candidates(&mut items);
+        assert!(items.iter().all(|item| item.lane == "rust"));
+        let selected = take_lane_mix(items);
+        assert_eq!(selected.len(), 4);
+        assert_eq!(
+            selected[0].url.as_deref(),
+            Some("https://x.com/bea/status/2")
+        );
+        assert!(!is_rust_research(
+            "Rust News @rustnews · JavaScript release",
+            ""
+        ));
+        assert!(!is_rust_research(
+            "Build a game with Claude code https://github.com/roblox/studio-rust-mcp-server",
+            ""
+        ));
     }
 
     #[test]
@@ -2905,7 +3140,7 @@ mod tests {
     #[test]
     fn mix_caps_press_and_tweets_with_hub_fairness() {
         let mut cands = Vec::new();
-        for i in 0..15 {
+        for i in 0..25 {
             cands.push(cand(
                 &format!("tweet {i} @user{i} long enough"),
                 &format!("https://x.com/u{i}/status/{i}"),
@@ -2928,8 +3163,8 @@ mod tests {
         cands.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.title.cmp(&b.title)));
         let mixed = take_lane_mix(cands);
         let press: Vec<_> = mixed.iter().filter(|c| !is_x_lane(&c.lane)).collect();
-        assert_eq!(press.len(), MAX_SITE_ITEMS);
-        assert_eq!(mixed.iter().filter(|c| c.lane == "twitter").count(), 15);
+        assert_eq!(press.len(), 40);
+        assert_eq!(mixed.iter().filter(|c| c.lane == "twitter").count(), 20);
         let iw = press
             .iter()
             .filter(|c| c.url.as_deref().is_some_and(|u| u.contains("infoworld")))
@@ -3034,6 +3269,13 @@ mod tests {
         assert!(!post.overview.contains("open"));
         assert!(!post.overview.contains("bare 3"));
         assert_eq!(post.press_title, "```\nPRESS 1\n```");
+        assert!(post.rust_title.contains("RUST 0"));
+        assert!(post.rust_title.contains("No Rust research found"));
+        assert!(
+            digest_slack_messages(&rec)
+                .iter()
+                .any(|message| message == &post.rust_title)
+        );
         assert_eq!(post.for_you_title, "```\nFOLLOWS FOR YOU 1\n```");
         assert_eq!(post.following_title, "```\nFOLLOWING 1\n```");
         assert_eq!(post.twitter_title, "```\nTWITTER 1\n```");
@@ -3169,6 +3411,27 @@ mod tests {
     }
 
     #[test]
+    fn digest_propose_tweet_cites_item_url_not_card_text_url() {
+        // DIGEST-20261217-000072 item 45 → TWEET-20261218-000322 cited https://crates.io (404).
+        let it = DigestItem {
+            idx: 45,
+            title: "Jay Zhou @jayzhoupro · the `anthropic` crate".into(),
+            url: Some("https://x.com/jayzhoupro/status/2133413662752948541".into()),
+            subject: "the `anthropic` crate on https://crates.io/ was a community".into(),
+            lane: "rust".into(),
+            weight: 26,
+            detail: "the `anthropic` crate on https://crates.io/ was a community SDK by Abdelhamid Bakhta until today. 0.1.0 is Anthropic's own: Apache-2.0 instead of MIT, with a different API, and 0.0.9 is marked deprecated, the name transferred.\n\nso if your Cargo.toml is on the 0.0.x API, it's Show more".into(),
+        };
+        let (topic, instructions) = digest_propose_brief(&it);
+        let brief = crate::slack::commands::compose_operator_brief(&topic, &instructions);
+        assert_eq!(
+            crate::sources::tweet_footer::extract_brief_cite(&brief).as_deref(),
+            Some("https://x.com/jayzhoupro/status/2133413662752948541"),
+            "{brief}"
+        );
+    }
+
+    #[test]
     fn digest_propose_brief_uses_detail_and_url() {
         let it = DigestItem {
             idx: 40,
@@ -3211,10 +3474,12 @@ mod tests {
             ),
         ]);
         assert_eq!(mixed.len(), 1);
-        assert!(mixed[0]
-            .url
-            .as_deref()
-            .is_some_and(|u| u.contains("infoworld")));
+        assert!(
+            mixed[0]
+                .url
+                .as_deref()
+                .is_some_and(|u| u.contains("infoworld"))
+        );
     }
 
     #[test]

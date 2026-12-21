@@ -4,8 +4,8 @@
 //! Tweet IDs (`TWEET-YYYYMMDD-NNNNNN`) and Slack cite footer.
 
 use crate::sources::url_hygiene::{
-    extract_https_urls, filter_tweet_cite_urls, is_allowed_tweet_cite, is_junk_or_search_url,
-    is_x_status_url, url_in_allowlist, x_status_id, X_PUBLIC_HANDLE,
+    X_PUBLIC_HANDLE, extract_https_urls, filter_tweet_cite_urls, is_allowed_tweet_cite,
+    is_junk_or_search_url, is_x_status_url, url_in_allowlist, x_status_id,
 };
 use crate::sqlite::open_configured;
 use chrono::Local;
@@ -36,11 +36,11 @@ pub enum TweetFooterError {
 ///
 /// Returns [`TweetFooterError::Db`] on `SQLite` failure, or [`TweetFooterError::Other`] for path/IO failures.
 pub fn next_tweet_id(db_path: &Path) -> Result<String, TweetFooterError> {
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| TweetFooterError::Other(format!("create parent: {e}")))?;
-        }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| TweetFooterError::Other(format!("create parent: {e}")))?;
     }
     let conn = open_configured(db_path)?;
     conn.execute_batch(CODE_SCHEMA)?;
@@ -297,10 +297,10 @@ pub fn apply_change_tweet_url(
     if let Some(i) = crate::sources::draft_url::footer_start(&head) {
         head = head[..i].to_string();
     }
-    if head.starts_with("Tweet ID:") {
-        if let Some((_, rest)) = head.split_once('\n') {
-            head = rest.trim_start().to_string();
-        }
+    if head.starts_with("Tweet ID:")
+        && let Some((_, rest)) = head.split_once('\n')
+    {
+        head = rest.trim_start().to_string();
     }
     let head = head.trim();
     match picked {
@@ -411,14 +411,39 @@ pub fn strip_bare_x_status_lines(body: &str) -> String {
     out
 }
 
-/// First allowed https in the operator brief (instructions, else anywhere in the text).
+/// Cite URL from the operator brief.
 ///
-/// A URL in `/tweet_about` / `/draft_about` instructions **is** the cite. No keyword.
+/// A URL in `/tweet_about` / `/draft_about` text **is** the cite; no keyword is required.
+/// When the brief mentions several URLs, the one right after `cite` / `source` / `via` /
+/// `quote` wins (`on https://crates.io/ ... cite https://x.com/...`, TWEET-20261218-000321);
+/// otherwise the first.
 #[must_use]
 pub fn extract_brief_cite(brief: &str) -> Option<String> {
-    extract_https_urls(brief)
+    let urls: Vec<String> = extract_https_urls(brief)
         .into_iter()
-        .find(|u| is_allowed_tweet_cite(u))
+        .filter(|u| is_allowed_tweet_cite(u))
+        .collect();
+    if urls.len() > 1
+        && let Some(u) = urls.iter().find(|u| url_marked_as_cite(brief, u))
+    {
+        return Some(u.clone());
+    }
+    urls.into_iter().next()
+}
+
+fn url_marked_as_cite(brief: &str, url: &str) -> bool {
+    brief.match_indices(url).any(|(at, _)| {
+        let word = brief[..at]
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '<' | '('))
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            word.as_str(),
+            "cite" | "cites" | "citing" | "source" | "src" | "via" | "quote"
+        )
+    })
 }
 
 /// Keywords from the operator subject (first comma clause; drop URLs and filler).
@@ -502,11 +527,7 @@ pub fn web_search_query(subject: &str, instructions: &str) -> String {
         q = q.replace(&u, " ");
     }
     let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
-    if q.is_empty() {
-        "technology".into()
-    } else {
-        q
-    }
+    if q.is_empty() { "technology".into() } else { q }
 }
 
 fn instructions_are_corpus_propose(instructions: &str) -> bool {
@@ -645,11 +666,7 @@ pub fn aerate_tweet_commentary(text: &str) -> String {
         }
         out.push_str(rest);
     }
-    if out.is_empty() {
-        text
-    } else {
-        out
-    }
+    if out.is_empty() { text } else { out }
 }
 
 /// Join writer soft wraps (comma / lowercase continuation) on one line; keep real `\n\n` beats.
@@ -844,17 +861,20 @@ MVP, not production custody. But if you're building on Casper, this is your guar
         let body = "Hello\n\nhttps://x.com/a/status/1\n\nSources: none";
         let out = ensure_tweet_cite_line(body, Some("https://labs.sogeti.com/a"));
         assert!(out.contains("https://labs.sogeti.com/a"));
-        assert!(!out
-            .split("Sources:")
-            .next()
-            .unwrap()
-            .contains("x.com/a/status"));
+        assert!(
+            !out.split("Sources:")
+                .next()
+                .unwrap()
+                .contains("x.com/a/status")
+        );
         let quoted = ensure_tweet_cite_line(body, None);
-        assert!(!quoted
-            .split("Sources:")
-            .next()
-            .unwrap()
-            .contains("https://x.com"));
+        assert!(
+            !quoted
+                .split("Sources:")
+                .next()
+                .unwrap()
+                .contains("https://x.com")
+        );
     }
 
     #[test]
@@ -975,8 +995,10 @@ Link: 2
             "https://hotpath.rs/blog/rust-performance-profiling"
         );
         assert!(out.contains("1. https://hotpath.rs/blog/rust-performance-profiling"));
-        assert!(crate::publish::tweet_text_for_api(&out)
-            .contains("https://hotpath.rs/blog/rust-performance-profiling"));
+        assert!(
+            crate::publish::tweet_text_for_api(&out)
+                .contains("https://hotpath.rs/blog/rust-performance-profiling")
+        );
     }
 
     #[test]
@@ -1019,6 +1041,21 @@ Link: 2
         assert_eq!(options[0], "https://x.com/a/status/9");
         assert!(crate::publish::tweet_text_for_api(&out).contains("x.com/a/status/9"));
         assert!(!crate::publish::tweet_text_for_api(&out).contains("hotpath.rs"));
+    }
+
+    #[test]
+    fn extract_brief_cite_prefers_marked_cite_over_earlier_url() {
+        let brief = "the `anthropic` crate on https://crates.io/ was a community SDK until today. \
+            0.0.9 is marked deprecated the name transferred, cite https://x.com/jayzhoupro/status/2133413662752948541";
+        assert_eq!(
+            extract_brief_cite(brief).as_deref(),
+            Some("https://x.com/jayzhoupro/status/2133413662752948541")
+        );
+        let marked_second = "see https://www.theverge.com/news/1/a and source: https://www.infoworld.com/article/2/b.html";
+        assert_eq!(
+            extract_brief_cite(marked_second).as_deref(),
+            Some("https://www.infoworld.com/article/2/b.html")
+        );
     }
 
     #[test]

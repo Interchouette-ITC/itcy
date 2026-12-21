@@ -4,23 +4,23 @@
 //! `/rework` on a `DRAFT-` id: rewrite an open draft with the same Draft ID.
 
 use crate::bat::store::StoredDraft;
+use crate::llm::LlmError;
 use crate::llm::agent::ToolProvider;
 use crate::llm::client::LlmMessage;
 use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
-use crate::llm::LlmError;
 use crate::prompts::{
+    DRAFT_REWORK_REFRESH_SYSTEM_CORE, DRAFT_REWORK_SYSTEM_CORE, TWEET_FARCE_SYSTEM_CORE,
+    TWEET_REWORK_REFRESH_SYSTEM_CORE, TWEET_REWORK_SYSTEM_CORE, TweetReworkUserArgs, WHO_IS_WHO,
     draft_rework_refresh_user_message, draft_rework_user_message, rework_empty_pack,
     tweet_rework_commentary_empty, tweet_rework_commentary_exploded,
-    tweet_rework_refresh_user_message, tweet_rework_user_message, TweetReworkUserArgs,
-    DRAFT_REWORK_REFRESH_SYSTEM_CORE, DRAFT_REWORK_SYSTEM_CORE, TWEET_FARCE_SYSTEM_CORE,
-    TWEET_REWORK_REFRESH_SYSTEM_CORE, TWEET_REWORK_SYSTEM_CORE, WHO_IS_WHO,
+    tweet_rework_refresh_user_message, tweet_rework_user_message,
 };
 use crate::sources::draft_footer::{
-    classify_rework_mode, compose_draft_message, ensure_primary_link_line,
+    ReworkMode, classify_rework_mode, compose_draft_message, ensure_primary_link_line,
     missing_required_quoted_spans, pick_link_options, rework_refresh_ban_phrases,
-    rework_replacement_body, rework_required_quoted_spans, ReworkMode,
+    rework_replacement_body, rework_required_quoted_spans,
 };
 use crate::sources::draft_url::{extract_in_post_url, promote_link_option, set_single_in_post_url};
 use crate::sources::handles::HandlesIndex;
@@ -737,32 +737,74 @@ pub async fn rework_stored_tweet(
     match first.and_then(validate) {
         Ok(out) => Ok(out),
         Err(err) if !deterministic => {
-            warn!(error = %err, "rework: invalid tweet; retrying shorter complete sentences once");
-            let retry = format!("{instructions}\n\nRewrite shorter complete sentences. Maximum two tweets of 280 weighted characters including all hashtags, handles and links. Previous error: {err}");
-            let out = rework_stored_tweet_llm(
+            retry_invalid_rework_tweet(
                 router,
-                TweetReworkLlmArgs {
+                RetryInvalidTweetArgs {
                     stored,
-                    instructions: &retry,
+                    instructions,
                     tools,
                     handles,
                     current: &current,
                     farce,
-                    refresh: false,
+                    err: &err,
                 },
+                validate,
             )
-            .await?;
-            let required = rework_required_quoted_spans(instructions);
-            let missing = missing_required_quoted_spans(&out.body, &required);
-            if !missing.is_empty() {
-                return Err(ReworkError::Operator(
-                    crate::sources::draft_footer::missing_quotes_operator_error(&missing),
-                ));
-            }
-            validate(out)
+            .await
         }
         Err(err) => Err(err),
     }
+}
+
+struct RetryInvalidTweetArgs<'a> {
+    stored: &'a StoredDraft,
+    instructions: &'a str,
+    tools: Option<&'a dyn ToolProvider>,
+    handles: &'a HandlesIndex,
+    current: &'a str,
+    farce: bool,
+    err: &'a ReworkError,
+}
+
+async fn retry_invalid_rework_tweet(
+    router: &FailoverRouter,
+    args: RetryInvalidTweetArgs<'_>,
+    validate: impl FnOnce(ReworkedDraft) -> Result<ReworkedDraft, ReworkError>,
+) -> Result<ReworkedDraft, ReworkError> {
+    let RetryInvalidTweetArgs {
+        stored,
+        instructions,
+        tools,
+        handles,
+        current,
+        farce,
+        err,
+    } = args;
+    warn!(error = %err, "rework: invalid tweet; retrying shorter complete sentences once");
+    let retry = format!(
+        "{instructions}\n\nRewrite shorter complete sentences. Maximum two tweets of 280 weighted characters including all hashtags, handles and links. Previous error: {err}"
+    );
+    let out = rework_stored_tweet_llm(
+        router,
+        TweetReworkLlmArgs {
+            stored,
+            instructions: &retry,
+            tools,
+            handles,
+            current,
+            farce,
+            refresh: false,
+        },
+    )
+    .await?;
+    let required = rework_required_quoted_spans(instructions);
+    let missing = missing_required_quoted_spans(&out.body, &required);
+    if !missing.is_empty() {
+        return Err(ReworkError::Operator(
+            crate::sources::draft_footer::missing_quotes_operator_error(&missing),
+        ));
+    }
+    validate(out)
 }
 
 async fn rework_tweet_instruction(
@@ -1091,28 +1133,28 @@ fn scrub_rework_tweet_body(raw: &str, subject: &str) -> Result<String, ReworkErr
 
 fn strip_leading_draft_id(body: &str) -> String {
     let mut lines = body.lines().peekable();
-    if let Some(first) = lines.peek() {
-        if first.trim().starts_with("Draft ID:") {
+    if let Some(first) = lines.peek()
+        && first.trim().starts_with("Draft ID:")
+    {
+        let _ = lines.next();
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
             let _ = lines.next();
-            while lines.peek().is_some_and(|l| l.trim().is_empty()) {
-                let _ = lines.next();
-            }
-            return lines.collect::<Vec<_>>().join("\n");
         }
+        return lines.collect::<Vec<_>>().join("\n");
     }
     body.to_string()
 }
 
 fn strip_leading_tweet_id(body: &str) -> String {
     let mut lines = body.lines().peekable();
-    if let Some(first) = lines.peek() {
-        if first.trim().starts_with("Tweet ID:") {
+    if let Some(first) = lines.peek()
+        && first.trim().starts_with("Tweet ID:")
+    {
+        let _ = lines.next();
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
             let _ = lines.next();
-            while lines.peek().is_some_and(|l| l.trim().is_empty()) {
-                let _ = lines.next();
-            }
-            return lines.collect::<Vec<_>>().join("\n");
         }
+        return lines.collect::<Vec<_>>().join("\n");
     }
     body.to_string()
 }
@@ -1120,6 +1162,18 @@ fn strip_leading_tweet_id(body: &str) -> String {
 #[cfg(all(test, itcy_kitchen_prompts))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rework_preserves_inline_emoji_without_breaking_the_clause() {
+        let opening = "Policy drafts pile up faster than the open-weight debate actually moves, and 🦉 ITCy finds it hard to reconcile the noise with the substance.";
+        let body = format!(
+            "{opening}\n\n{}",
+            "Engineers need concrete evidence about model safety, deployment costs, and the practical effects of proposed regulation on open research. ".repeat(4)
+        );
+        let out = scrub_rework_draft_writer_body(&body, "")
+            .expect("rework must accept and preserve the complete sentence");
+        assert_eq!(out.split("\n\n").next(), Some(opening));
+    }
     use crate::prompts::{AI_CMO, FORM_CRAFT_X};
 
     #[test]

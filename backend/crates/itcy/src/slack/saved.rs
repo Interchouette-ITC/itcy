@@ -6,8 +6,8 @@
 //! After BAT ship, rows stay as `published`. `/list` shows them under Posts / X posts
 //! (display ids `POST-…` / `XPOST-…`). `/show` accepts DRAFT/TWEET/POST/XPOST.
 
-use crate::bat::github::{github_owner_from_pr_url, BatGithubConfig, ClosePrOutcome, GithubClient};
-use crate::bat::store::{status, DraftStore, StoredDraft};
+use crate::bat::github::{BatGithubConfig, ClosePrOutcome, GithubClient, github_owner_from_pr_url};
+use crate::bat::store::{DraftStore, StoredDraft, status};
 use crate::slack::api::post_digest_channel;
 use crate::slack::handler::SlackRuntime;
 use crate::sources::digest::{digest_slack_post, format_digest_slack, get_digest};
@@ -56,11 +56,7 @@ impl SlackRuntime {
                     .into_iter()
                     .filter(|r| {
                         let is_pub = r.status == status::PUBLISHED;
-                        if published_only {
-                            is_pub
-                        } else {
-                            !is_pub
-                        }
+                        if published_only { is_pub } else { !is_pub }
                     })
                     .take(30)
                     .collect();
@@ -89,87 +85,7 @@ impl SlackRuntime {
             Err(e) => return format!("Could not open store: {e}"),
         };
         match store.get(&store_id) {
-            Ok(Some(row)) => {
-                let display = operator_display_id(&row);
-                let restored = crate::llm::disclosure::ensure_stored_disclosure(
-                    row.body.trim(),
-                    &row.model,
-                    row.tokens_in,
-                    row.tokens_out,
-                );
-                if row.draft_id.starts_with("DRAFT-")
-                    && (row.status == status::ACCEPTED || row.status == status::PUBLISHED)
-                {
-                    let paste = crate::sources::draft_footer::linkedin_manual_paste_message(
-                        &row.body,
-                        &row.model,
-                        row.tokens_in,
-                        row.tokens_out,
-                    );
-                    let next = reply_or_draft_next(&display, &row);
-                    let pr_footer = pending_pr_footer_for_row(&row).await;
-                    format!(
-                        "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{paste}\n\n{next}{pr_footer}",
-                        kind = title_case_for_row(&row),
-                        semoji = status_emoji(&row.status),
-                        st = row.status,
-                        upd = row.updated_at,
-                    )
-                } else {
-                    let body = if restored.trim().is_empty() {
-                        "(empty body)".to_string()
-                    } else if row.draft_id.starts_with("DRAFT-") {
-                        crate::sources::draft_footer::slack_paste_safe_linkedin_message(&restored)
-                    } else if crate::sources::reply_comment::is_reply_id(&row.draft_id) {
-                        let prose = crate::llm::disclosure::strip_trailing_disclosures(&restored);
-                        let disclosure = crate::llm::disclosure::format_disclosure_parts(
-                            &row.model,
-                            row.tokens_in,
-                            row.tokens_out,
-                        );
-                        if row.draft_id.starts_with("XREPLY-") {
-                            crate::sources::reply_comment::x_reply_slack_body(prose, &disclosure)
-                        } else {
-                            let fenced =
-                                crate::sources::draft_footer::slack_paste_safe_reply_body(prose);
-                            if fenced.is_empty() {
-                                disclosure
-                            } else {
-                                format!("{fenced}\n\n{disclosure}")
-                            }
-                        }
-                    } else if row.draft_id.starts_with("TWEET-") {
-                        let original =
-                            crate::sources::draft_footer::slack_paste_safe_tweet_message(&restored);
-                        let preview = match crate::publish::tweet_preview_for_operator(&restored) {
-                            Ok(preview) => preview,
-                            Err(err) => format!("Layout blocked; /rework before publishing: {err}"),
-                        };
-                        format!("{original}\n\nChecked layout of stored text (not proof of published text):\n{preview}")
-                    } else {
-                        crate::sources::draft_footer::slack_highlight_active_link(&restored)
-                    };
-                    let next = reply_or_draft_next(&display, &row);
-                    let pr_footer = pending_pr_footer_for_row(&row).await;
-                    if next.is_empty() {
-                        format!(
-                            "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{body}{pr_footer}",
-                            kind = title_case_for_row(&row),
-                            semoji = status_emoji(&row.status),
-                            st = row.status,
-                            upd = row.updated_at,
-                        )
-                    } else {
-                        format!(
-                            "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{body}\n\n{next}{pr_footer}",
-                            kind = title_case_for_row(&row),
-                            semoji = status_emoji(&row.status),
-                            st = row.status,
-                            upd = row.updated_at,
-                        )
-                    }
-                }
-            }
+            Ok(Some(row)) => format_one_saved_row(&row).await,
             Ok(None) => format!("No {kind} `{id}`."),
             Err(e) => format!("Could not load {kind}: {e}"),
         }
@@ -262,6 +178,92 @@ pub(crate) fn operator_display_id(row: &StoredDraft) -> String {
         Some(("DRAFT", rest)) => format!("POST-{rest}"),
         Some(("TWEET", rest)) => format!("XPOST-{rest}"),
         _ => row.draft_id.clone(),
+    }
+}
+
+async fn format_one_saved_row(row: &StoredDraft) -> String {
+    let display = operator_display_id(row);
+    let restored = crate::llm::disclosure::ensure_stored_disclosure(
+        row.body.trim(),
+        &row.model,
+        row.tokens_in,
+        row.tokens_out,
+    );
+    if row.draft_id.starts_with("DRAFT-")
+        && (row.status == status::ACCEPTED || row.status == status::PUBLISHED)
+    {
+        let paste = crate::sources::draft_footer::linkedin_manual_paste_message(
+            &row.body,
+            &row.model,
+            row.tokens_in,
+            row.tokens_out,
+        );
+        let next = reply_or_draft_next(&display, row);
+        let pr_footer = pending_pr_footer_for_row(row).await;
+        format!(
+            "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{paste}\n\n{next}{pr_footer}",
+            kind = title_case_for_row(row),
+            semoji = status_emoji(&row.status),
+            st = row.status,
+            upd = row.updated_at,
+        )
+    } else {
+        let body = saved_row_show_body(row, &restored);
+        let next = reply_or_draft_next(&display, row);
+        let pr_footer = pending_pr_footer_for_row(row).await;
+        if next.is_empty() {
+            format!(
+                "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{body}{pr_footer}",
+                kind = title_case_for_row(row),
+                semoji = status_emoji(&row.status),
+                st = row.status,
+                upd = row.updated_at,
+            )
+        } else {
+            format!(
+                "{kind} `{display}`  {semoji} status=`{st}`  updated=`{upd}`\n\n{body}\n\n{next}{pr_footer}",
+                kind = title_case_for_row(row),
+                semoji = status_emoji(&row.status),
+                st = row.status,
+                upd = row.updated_at,
+            )
+        }
+    }
+}
+
+fn saved_row_show_body(row: &StoredDraft, restored: &str) -> String {
+    if restored.trim().is_empty() {
+        "(empty body)".to_string()
+    } else if row.draft_id.starts_with("DRAFT-") {
+        crate::sources::draft_footer::slack_paste_safe_linkedin_message(restored)
+    } else if crate::sources::reply_comment::is_reply_id(&row.draft_id) {
+        let prose = crate::llm::disclosure::strip_trailing_disclosures(restored);
+        let disclosure = crate::llm::disclosure::format_disclosure_parts(
+            &row.model,
+            row.tokens_in,
+            row.tokens_out,
+        );
+        if row.draft_id.starts_with("XREPLY-") {
+            crate::sources::reply_comment::x_reply_slack_body(prose, &disclosure)
+        } else {
+            let fenced = crate::sources::draft_footer::slack_paste_safe_reply_body(prose);
+            if fenced.is_empty() {
+                disclosure
+            } else {
+                format!("{fenced}\n\n{disclosure}")
+            }
+        }
+    } else if row.draft_id.starts_with("TWEET-") {
+        let original = crate::sources::draft_footer::slack_paste_safe_tweet_message(restored);
+        let preview = match crate::publish::tweet_preview_for_operator(restored) {
+            Ok(preview) => preview,
+            Err(err) => format!("Layout blocked; /rework before publishing: {err}"),
+        };
+        format!(
+            "{original}\n\nChecked layout of stored text (not proof of published text):\n{preview}"
+        )
+    } else {
+        crate::sources::draft_footer::slack_highlight_active_link(restored)
     }
 }
 
@@ -418,19 +420,19 @@ async fn pending_pr_links_for_row(row: &StoredDraft) -> Vec<PendingPrLink> {
         return fallback_pending_links(row);
     };
     let mut links = Vec::new();
-    if let (Some(n), url) = (row.fork_pr_number, row.fork_pr_url.as_str()) {
-        if !url.is_empty() {
-            let owner = github_owner_from_pr_url(url).unwrap_or(&cfg.drafts_owner);
-            let approved = client
-                .bat_readiness_on(owner, n)
-                .await
-                .is_ok_and(|r| r.approved);
-            if !approved {
-                links.push(PendingPrLink {
-                    label: "Fork BAT",
-                    url: url.to_string(),
-                });
-            }
+    if let (Some(n), url) = (row.fork_pr_number, row.fork_pr_url.as_str())
+        && !url.is_empty()
+    {
+        let owner = github_owner_from_pr_url(url).unwrap_or(&cfg.drafts_owner);
+        let approved = client
+            .bat_readiness_on(owner, n)
+            .await
+            .is_ok_and(|r| r.approved);
+        if !approved {
+            links.push(PendingPrLink {
+                label: "Fork BAT",
+                url: url.to_string(),
+            });
         }
     }
     links

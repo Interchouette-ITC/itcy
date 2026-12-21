@@ -7,8 +7,8 @@
 //! `LINKEDIN_ACCESS_TOKEN`). Does not wait on CM approval to code or test.
 //! Inbox / messaging resources are never ingested.
 
-use crate::sources::embed::{default_embed_model, EmbedClient};
-use crate::sources::export::{chunk_text, ExportItem};
+use crate::sources::embed::{EmbedClient, default_embed_model};
+use crate::sources::export::{ExportItem, chunk_text};
 use crate::sources::html::infer_subject;
 use crate::sources::store::{InsertSource, SourceDb};
 use async_trait::async_trait;
@@ -258,12 +258,12 @@ fn snapshot_row_to_item(domain: &str, kind: &str, row: &Value) -> Option<ExportI
             }
             // DMA sometimes uses spaced keys matching export CSV headers.
             for (key, val) in map {
-                if key.eq_ignore_ascii_case(k) {
-                    if let Some(s) = val.as_str() {
-                        let t = s.trim();
-                        if !t.is_empty() && t != "-" {
-                            return Some(t.to_string());
-                        }
+                if key.eq_ignore_ascii_case(k)
+                    && let Some(s) = val.as_str()
+                {
+                    let t = s.trim();
+                    if !t.is_empty() && t != "-" {
+                        return Some(t.to_string());
                     }
                 }
             }
@@ -460,16 +460,15 @@ fn extract_activity_text(activity: &Value) -> Option<String> {
             }
         }
     }
-    if let Some(content) = obj.get("content") {
-        if let Some(s) = content
+    if let Some(content) = obj.get("content")
+        && let Some(s) = content
             .pointer("/content/string")
             .or_else(|| content.get("fallback"))
             .and_then(|x| x.as_str())
-        {
-            let t = s.trim();
-            if !t.is_empty() {
-                return Some(t.to_string());
-            }
+    {
+        let t = s.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
         }
     }
     None
@@ -707,9 +706,11 @@ mod tests {
         assert!(n >= 3, "got {n}");
         let store = SourceDb::open(&db).unwrap();
         let chunks = store.get_chunk_candidates("rust", 40).unwrap();
-        assert!(chunks
-            .iter()
-            .any(|c| c.text.to_ascii_lowercase().contains("rust")));
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c.text.to_ascii_lowercase().contains("rust"))
+        );
         assert!(chunks.iter().all(|c| !c.text.contains("SECRET DM")));
     }
 

@@ -21,6 +21,16 @@ fn token_start(text: &str) -> usize {
         .map_or(0, |(offset, ch)| offset + ch.len_utf8())
 }
 
+fn ends_with_open_clause(text: &str) -> bool {
+    let text = text.trim_end().trim_end_matches(['.', '?', '!']);
+    text.rsplit_once(',').is_some_and(|(_, tail)| {
+        matches!(
+            tail.trim().to_ascii_lowercase().as_str(),
+            "and" | "but" | "or" | "nor" | "yet" | "so" | "for"
+        )
+    })
+}
+
 /// Normalize unambiguous closing emoji, never leading or inline emoji.
 #[must_use]
 pub fn normalize_publication_prose(text: &str) -> String {
@@ -84,7 +94,7 @@ fn normalize_paragraph(text: &str) -> String {
             || (closes_sentence(before) && after_punct.starts_with(char::is_uppercase))
             || moved.is_some();
         // An opener has no prose before it in this paragraph / newly emitted beat.
-        if closes && before.chars().any(char::is_alphanumeric) {
+        if closes && !ends_with_open_clause(before) && before.chars().any(char::is_alphanumeric) {
             out.push_str(before);
             if !closes_sentence(before) {
                 out.push(moved.unwrap_or('.'));
@@ -157,6 +167,12 @@ pub(crate) fn sentence_ends(text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_emoji_does_not_close_a_clause_after_a_conjunction() {
+        let text = "Policy drafts pile up faster than the open-weight debate actually moves, and 🦉 ITCy finds it hard to reconcile the noise with the substance.";
+        assert_eq!(normalize_publication_prose(text), text);
+    }
 
     #[test]
     fn closing_emoji_are_punctuated_without_touching_inline_or_leading_glyphs() {

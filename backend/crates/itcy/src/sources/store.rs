@@ -5,7 +5,7 @@
 
 use crate::sqlite::open_configured;
 use chrono::Local;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use thiserror::Error;
 
@@ -176,12 +176,12 @@ impl SourceDb {
     ///
     /// Returns [`SourceError::Open`] on `SQLite` open/migrate failure, or [`SourceError::Other`] for query failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SourceError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    SourceError::Other(format!("create parent {}: {e}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                SourceError::Other(format!("create parent {}: {e}", parent.display()))
+            })?;
         }
         let conn = open_configured(path.as_ref())?;
         let db = Self { conn };
@@ -1184,14 +1184,15 @@ mod tests {
         let second = db.insert_source(&row).expect("2");
         assert!(second.is_none());
         assert_eq!(db.source_count().expect("count"), 1);
-        assert!(db
-            .source_exists(
+        assert!(
+            db.source_exists(
                 "post",
                 Some("https://li/1"),
                 Some("2024-06-01T12:00:00"),
                 "Hello"
             )
-            .expect("exists"));
+            .expect("exists")
+        );
         let _ = first;
     }
 

@@ -93,23 +93,23 @@ fn weighted_emoji_sequences_are_single_glyphs() {
 #[test]
 fn older_published_regressions_still_preserve_complete_prose() {
     for raw in [
-            "📜 Rust devs, meet your new CLI toolkit, a curated crate pack that’s like a 🦀-powered toolbox for your workflow. No more sifting through crates.io chaos. Just swap in the right batteries for your project. 🚀\n\nCargo bp lets you add these packs with `cargo bp add cli`, no more dependency guesswork. It’s about making your stack feel like a 🐦-fueled ride. 🧠\n\n#Rust #CLI #Cargo #Crates\n\nhttps://smallcultfollowing.com/babysteps/blog/2026/07/15/battery-packs",
-            "Google’s Gemini AI just did what every Rustacean dreams of: rewriting C/C++ code into safe Rust, catching a memory-safety bug along the way. 🦀⚡\nIt’s not just a rewrite, it’s a proof of concept for scaling memory safety at scale. 🔧\nWho needs a security audit when your AI does it for you? 🤖\n\n#Rust #MemorySafety #AI #OpenSource\n\nhttps://x.com/rustaceans_rs/status/2092134050060275910",
-            "It keeps the unified AST format for plugin flexibility but adds native support for GitHub Flavored Markdown,\nsmart punctuation, and more.\n\n🦀 Built in Rust, it's the new default in Astro 7.0, and it's already making waves.\n\n#AI #DevTools #Markdown #Rust\n\nhttps://byteiota.com/astro-64-satteri-rust-markdown",
-        ] {
-            let normalized = aerate_tweet_commentary(raw);
-            let parts = itcy::publish::tweet_texts_for_api(&normalized).unwrap();
-            assert!((1..=2).contains(&parts.len()));
-            assert!(parts.iter().all(|p| x_weighted_len(p) <= 280));
-            assert_eq!(words(&parts.join("\n\n")), words(&normalized));
-            assert!(parts.iter().all(|p| !p.starts_with("it for you?")));
-            assert!(!parts.join("\n\n").contains("Markdown,\n"));
+        "📜 Rust devs, meet your new CLI toolkit, a curated crate pack that’s like a 🦀-powered toolbox for your workflow. No more sifting through crates.io chaos. Just swap in the right batteries for your project. 🚀\n\nCargo bp lets you add these packs with `cargo bp add cli`, no more dependency guesswork. It’s about making your stack feel like a 🐦-fueled ride. 🧠\n\n#Rust #CLI #Cargo #Crates\n\nhttps://smallcultfollowing.com/babysteps/blog/2026/07/15/battery-packs",
+        "Google’s Gemini AI just did what every Rustacean dreams of: rewriting C/C++ code into safe Rust, catching a memory-safety bug along the way. 🦀⚡\nIt’s not just a rewrite, it’s a proof of concept for scaling memory safety at scale. 🔧\nWho needs a security audit when your AI does it for you? 🤖\n\n#Rust #MemorySafety #AI #OpenSource\n\nhttps://x.com/rustaceans_rs/status/2092134050060275910",
+        "It keeps the unified AST format for plugin flexibility but adds native support for GitHub Flavored Markdown,\nsmart punctuation, and more.\n\n🦀 Built in Rust, it's the new default in Astro 7.0, and it's already making waves.\n\n#AI #DevTools #Markdown #Rust\n\nhttps://byteiota.com/astro-64-satteri-rust-markdown",
+    ] {
+        let normalized = aerate_tweet_commentary(raw);
+        let parts = itcy::publish::tweet_texts_for_api(&normalized).unwrap();
+        assert!((1..=2).contains(&parts.len()));
+        assert!(parts.iter().all(|p| x_weighted_len(p) <= 280));
+        assert_eq!(words(&parts.join("\n\n")), words(&normalized));
+        assert!(parts.iter().all(|p| !p.starts_with("it for you?")));
+        assert!(!parts.join("\n\n").contains("Markdown,\n"));
     }
 }
 
 #[tokio::test]
 async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit() {
-    use itcy::publish::{ship_x_post, PublishAuditStore, PublishMode, XPublishRequest};
+    use itcy::publish::{PublishAuditStore, PublishMode, XPublishRequest, ship_x_post};
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("audit.db");
     let footer = "Written by AI - ITCy - model ollama/qwen3.5:9b - tokens in:489 out:59";
@@ -152,19 +152,23 @@ async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit(
         if let Some(expected_error) = expected_error {
             let error = result.unwrap_err().to_string();
             assert!(error.contains(expected_error), "{error}");
-            assert!(PublishAuditStore::open(&db)
-                .unwrap()
-                .latest_ok(Some("TWEET-contract"), None)
-                .unwrap()
-                .is_none());
+            assert!(
+                PublishAuditStore::open(&db)
+                    .unwrap()
+                    .latest_ok(Some("TWEET-contract"), None)
+                    .unwrap()
+                    .is_none()
+            );
         } else {
             let result = result.unwrap();
             assert!(result.detail.contains("reply to"));
-            assert!(PublishAuditStore::open(&db)
-                .unwrap()
-                .latest_ok(Some("TWEET-contract"), None)
-                .unwrap()
-                .is_some());
+            assert!(
+                PublishAuditStore::open(&db)
+                    .unwrap()
+                    .latest_ok(Some("TWEET-contract"), None)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
 }
@@ -172,8 +176,8 @@ async fn playground_refuses_invalid_or_multi_post_replies_without_success_audit(
 #[tokio::test]
 async fn partial_thread_audit_blocks_retry_before_validation_and_network() {
     use itcy::publish::{
-        ship_x_post, PublishAuditStore, PublishAuditWrite, PublishError, PublishMode,
-        PublishRequest, XPublishRequest,
+        PublishAuditStore, PublishAuditWrite, PublishError, PublishMode, PublishRequest,
+        XPublishRequest, ship_x_post,
     };
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("audit.db");
@@ -213,10 +217,12 @@ async fn partial_thread_audit_blocks_retry_before_validation_and_network() {
         "{error}"
     );
     assert!(error.contains("root=123"), "{error}");
-    assert!(audit
-        .latest_ok(Some("XPOST-contract"), None)
-        .unwrap()
-        .is_none());
+    assert!(
+        audit
+            .latest_ok(Some("XPOST-contract"), None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

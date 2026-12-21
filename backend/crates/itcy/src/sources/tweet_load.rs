@@ -208,13 +208,13 @@ async fn assemble_and_probe_pack(
 }
 
 async fn fetch_subject_url(url: &str, tools: Option<&ItcyTools>) -> (String, &'static str) {
-    if let Some(id) = x_status_id(url) {
-        if let Ok(tool) = TwitterTool::from_disk() {
-            match tool.lookup_status(&id).await {
-                // Full detail: pack clip happens after publisher URL extract.
-                Ok(hit) => return (hit.detail, "api"),
-                Err(e) => warn!(error = %e, "load_tweet: status lookup failed; browse"),
-            }
+    if let Some(id) = x_status_id(url)
+        && let Ok(tool) = TwitterTool::from_disk()
+    {
+        match tool.lookup_status(&id).await {
+            // Full detail: pack clip happens after publisher URL extract.
+            Ok(hit) => return (hit.detail, "api"),
+            Err(e) => warn!(error = %e, "load_tweet: status lookup failed; browse"),
         }
     }
     let Some(t) = tools else {

@@ -148,14 +148,19 @@ mod tests {
     #[test]
     fn probe_returns_detail_when_down() {
         // Unlikely ports: expect down in unit test environment.
-        std::env::set_var("ITCY_TOR_SOCKS", "socks5h://127.0.0.1:1");
-        std::env::set_var("ITCY_TOR_CONTROL", "127.0.0.1:2");
+        // SAFETY: test serializes env access; no other threads read these vars here.
+        unsafe {
+            std::env::set_var("ITCY_TOR_SOCKS", "socks5h://127.0.0.1:1");
+            std::env::set_var("ITCY_TOR_CONTROL", "127.0.0.1:2");
+        }
         let st = probe_tor_listen();
         assert!(!st.ok);
         assert!(!st.socks_ok);
         assert!(!st.control_ok);
         assert!(st.detail.contains("make tor-up"));
-        std::env::remove_var("ITCY_TOR_SOCKS");
-        std::env::remove_var("ITCY_TOR_CONTROL");
+        unsafe {
+            std::env::remove_var("ITCY_TOR_SOCKS");
+            std::env::remove_var("ITCY_TOR_CONTROL");
+        }
     }
 }

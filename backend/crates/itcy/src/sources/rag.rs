@@ -3,14 +3,14 @@
 
 //! Load (research pack) → Draft (writer) pipeline with shared tools.
 
+use crate::llm::LlmError;
 use crate::llm::agent::ToolProvider;
 use crate::llm::client::{CompletionTrace, LlmMessage, LlmResponse};
 use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
-use crate::llm::LlmError;
-use crate::sources::embed::{default_embed_model, EmbedClient};
-use crate::sources::store::{cosine_similarity, ChunkRecord, SourceDb};
+use crate::sources::embed::{EmbedClient, default_embed_model};
+use crate::sources::store::{ChunkRecord, SourceDb, cosine_similarity};
 use crate::tools::ItcyTools;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -273,20 +273,20 @@ async fn enrich_research_pack_urls(
     // If LOAD listed candidates but never browsed, open the best publisher URL once.
     if let Some(t) = tools {
         let already = t.session_browsed_urls().await;
-        if already.is_empty() {
-            if let Some(u) = pack_urls.first().cloned() {
-                info!(url = %u, "load_draft: auto-browse top pack URL (model skipped browse)");
-                match t.research_browse(&u).await {
-                    Ok(_) => {
-                        if pack_urls.iter().any(|x| x == &u) {
-                            pack_urls.retain(|x| x != &u);
-                        }
-                        pack_urls.insert(0, u);
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, url = %u, "load_draft: auto-browse failed");
+        if already.is_empty()
+            && let Some(u) = pack_urls.first().cloned()
+        {
+            info!(url = %u, "load_draft: auto-browse top pack URL (model skipped browse)");
+            match t.research_browse(&u).await {
+                Ok(_) => {
+                    if pack_urls.iter().any(|x| x == &u) {
                         pack_urls.retain(|x| x != &u);
                     }
+                    pack_urls.insert(0, u);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, url = %u, "load_draft: auto-browse failed");
+                    pack_urls.retain(|x| x != &u);
                 }
             }
         }
@@ -472,8 +472,7 @@ struct DraftPhaseCtx<'a> {
     extra_pack_note: Option<&'a str>,
 }
 
-const DRAFT_SCRUB_RETRY_NOTE: &str =
-    "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite page. \
+const DRAFT_SCRUB_RETRY_NOTE: &str = "HARD REWRITE: Write only from ResearchPack. Name entities and numbers from the cite page. \
 Do not paste the brief opening. Never start with the word cite (that is instruction vocabulary). \
 No planning monologue. Dense LinkedIn paragraphs with emoji.";
 
@@ -529,10 +528,10 @@ async fn run_draft_phase(
 }
 
 pub(crate) async fn resolve_session_draft_id(tools: Option<&ItcyTools>, db_path: &Path) -> String {
-    if let Some(t) = tools {
-        if let Some(id) = t.session_draft_id().await {
-            return id;
-        }
+    if let Some(t) = tools
+        && let Some(id) = t.session_draft_id().await
+    {
+        return id;
     }
     allocate_draft_id_fallback(db_path)
 }
@@ -873,19 +872,19 @@ struct DraftLoadCtx<'a> {
 async fn run_draft_load_with_cite(
     ctx: DraftLoadCtx<'_>,
 ) -> Result<(String, Vec<String>, CompletionTrace), RagError> {
-    if let Some(url) = ctx.prefer {
-        if let Err(reason) = crate::sources::publisher_url::probe_publisher_url(url).await {
-            if crate::sources::publisher_url::cite_probe_soft_fail(&reason) {
-                warn!(
-                    url = %url,
-                    error = %reason,
-                    "draft: cite probe soft-fail (bot wall); continuing LOAD"
-                );
-            } else {
-                return Err(RagError::Store(format!(
-                    "cite URL not reachable: {url} ({reason})"
-                )));
-            }
+    if let Some(url) = ctx.prefer
+        && let Err(reason) = crate::sources::publisher_url::probe_publisher_url(url).await
+    {
+        if crate::sources::publisher_url::cite_probe_soft_fail(&reason) {
+            warn!(
+                url = %url,
+                error = %reason,
+                "draft: cite probe soft-fail (bot wall); continuing LOAD"
+            );
+        } else {
+            return Err(RagError::Store(format!(
+                "cite URL not reachable: {url} ({reason})"
+            )));
         }
     }
     let (research_pack, mut pack_urls, load_trace) = if let Some(url) = ctx.prefer {
@@ -903,12 +902,11 @@ async fn run_draft_load_with_cite(
         .await?
     };
     pack_urls = crate::sources::publisher_url::filter_reachable_publisher_urls(pack_urls).await;
-    if ctx.brief_has_cite {
-        if let Some(url) = ctx.prefer {
-            if !pack_urls.iter().any(|u| u == url) {
-                pack_urls.insert(0, url.to_string());
-            }
-        }
+    if ctx.brief_has_cite
+        && let Some(url) = ctx.prefer
+        && !pack_urls.iter().any(|u| u == url)
+    {
+        pack_urls.insert(0, url.to_string());
     }
     Ok((research_pack, pack_urls, load_trace))
 }
@@ -1830,7 +1828,7 @@ https://example.com/policy";
 
     #[test]
     fn scrub_aerates_doordash_wall_into_three_paragraphs() {
-        use crate::sources::digest_propose_fixtures::{fixture_e_topic, FIXTURE_E_WALL_BODY};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_E_WALL_BODY, fixture_e_topic};
         let topic = fixture_e_topic();
         let out = scrub_and_validate_writer_body(FIXTURE_E_WALL_BODY, &[], &topic)
             .expect("DoorDash wall must pass scrub");
@@ -1865,7 +1863,7 @@ That matters when feature requests and bugs land from multiple surfaces at once.
 
     #[test]
     fn strip_leading_subject_paste_keeps_commentary() {
-        use crate::sources::digest_propose_fixtures::{fixture_e_topic, FIXTURE_E_GOOD_BODY};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_E_GOOD_BODY, fixture_e_topic};
         let topic = fixture_e_topic();
         let out = scrub_and_validate_writer_body(FIXTURE_E_GOOD_BODY, &[], &topic)
             .expect("digest lede plus article commentary must survive scrub");
@@ -2068,9 +2066,11 @@ That matters when feature requests and bugs land from multiple surfaces at once.
             reply.link_options
         );
         assert!(reply.body.contains("DRAFT commentary"));
-        assert!(reply
-            .body
-            .contains("Written by AI - ITCy - model mock/draft-model"));
+        assert!(
+            reply
+                .body
+                .contains("Written by AI - ITCy - model mock/draft-model")
+        );
         assert!(reply.body.to_ascii_lowercase().contains("rust"));
         assert!(
             crate::llm::tweet_emoji_ok(&reply.body),
@@ -2136,6 +2136,18 @@ That matters when feature requests and bugs land from multiple surfaces at once.
         .await
         .expect("two Links must ship");
         assert_eq!(reply2.link_options.len(), 2);
+    }
+
+    #[test]
+    fn scrub_preserves_inline_emoji_without_breaking_the_clause() {
+        let opening = "Policy drafts pile up faster than the open-weight debate actually moves, and 🦉 ITCy finds it hard to reconcile the noise with the substance.";
+        let body = format!(
+            "{opening}\n\n{}",
+            "Engineers need concrete evidence about model safety, deployment costs, and the practical effects of proposed regulation on open research. ".repeat(4)
+        );
+        let out = scrub_and_validate_writer_body(&body, &[], "open-weight models")
+            .expect("the complete sentence must be accepted without rewriting");
+        assert_eq!(out.split("\n\n").next(), Some(opening));
     }
 
     #[test]
@@ -2451,7 +2463,7 @@ rollback paths boring enough that on-call can run them without a war room.";
 
     #[test]
     fn scratchpad_on_cite_path_returns_err_not_static_prose() {
-        use crate::sources::digest_propose_fixtures::{fixture_c_brief, FIXTURE_C_BAD_BODY};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_C_BAD_BODY, fixture_c_brief};
         let pack = ["https://www.infoq.com/news/2026/08/aws-bench-agent-evaluation".to_string()];
         let paste = paste_subject_line(&fixture_c_brief());
         let err = scrub_and_validate_writer_body(FIXTURE_C_BAD_BODY, &pack, &paste)
@@ -2461,7 +2473,7 @@ rollback paths boring enough that on-call can run them without a war room.";
 
     #[test]
     fn failed_scrub_subject_only_returns_err_not_static_prose() {
-        use crate::sources::digest_propose_fixtures::{fixture_e_topic, FIXTURE_E_LEDE};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_E_LEDE, fixture_e_topic};
         let topic = fixture_e_topic();
         let err = scrub_and_validate_writer_body(FIXTURE_E_LEDE, &[], &topic)
             .expect_err("subject lede without commentary must fail scrub");
@@ -2530,7 +2542,7 @@ settlement failure the same way you measure prepaid top-ups. 🦉";
 
     #[test]
     fn fixture_b_bad_body_tokens_off_topic_for_open_weights() {
-        use crate::sources::digest_propose_fixtures::{fixture_b_brief, FIXTURE_B_BAD_BODY};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_B_BAD_BODY, fixture_b_brief};
         let brief = fixture_b_brief().to_ascii_lowercase();
         let body = FIXTURE_B_BAD_BODY.to_ascii_lowercase();
         assert!(brief.contains("open weights"));

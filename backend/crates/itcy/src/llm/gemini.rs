@@ -4,8 +4,8 @@
 //! Google Gemini generateContent client.
 
 use crate::llm::client::{
-    format_provider_http_error, LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolDef,
-    LlmUsage,
+    LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolDef, LlmUsage,
+    format_provider_http_error,
 };
 use async_trait::async_trait;
 use reqwest::Client;

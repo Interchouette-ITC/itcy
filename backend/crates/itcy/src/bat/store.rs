@@ -5,7 +5,7 @@
 
 use crate::sqlite::open_configured;
 use chrono::Local;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::path::Path;
 use thiserror::Error;
 
@@ -111,12 +111,12 @@ impl DraftStore {
     ///
     /// Returns [`DraftStoreError::Open`] on `SQLite` open failure, or [`DraftStoreError::Other`] for query failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DraftStoreError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    DraftStoreError::Other(format!("create parent {}: {e}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                DraftStoreError::Other(format!("create parent {}: {e}", parent.display()))
+            })?;
         }
         let conn = open_configured(path.as_ref())?;
         let store = Self { conn };
@@ -595,17 +595,21 @@ mod tests {
         assert_eq!(got.subject, "rust");
         assert_eq!(got.status, status::OPEN);
         assert_eq!(got.research_pack, "pack");
-        assert!(store
-            .mark_status("DRAFT-20260728-000001", status::ACCEPTED)
-            .expect("mark"));
+        assert!(
+            store
+                .mark_status("DRAFT-20260728-000001", status::ACCEPTED)
+                .expect("mark")
+        );
         let accepted = store
             .get("DRAFT-20260728-000001")
             .expect("get2")
             .expect("some");
         assert_eq!(accepted.status, status::ACCEPTED);
-        assert!(!store
-            .mark_status("DRAFT-20260728-000001", status::ACCEPTED)
-            .expect("already"));
+        assert!(
+            !store
+                .mark_status("DRAFT-20260728-000001", status::ACCEPTED)
+                .expect("already")
+        );
     }
 
     #[test]
@@ -661,9 +665,11 @@ mod tests {
                 "https://github.com/Interchouette/itcy-publications/pull/1",
             )
             .expect("pr");
-        assert!(store
-            .mark_status_from("DRAFT-20260803-000100", status::ACCEPTED, status::OPEN)
-            .expect("reopen"));
+        assert!(
+            store
+                .mark_status_from("DRAFT-20260803-000100", status::ACCEPTED, status::OPEN)
+                .expect("reopen")
+        );
         let reopened = store.get("DRAFT-20260803-000100").expect("g4").expect("s");
         assert_eq!(reopened.status, status::OPEN);
         assert_eq!(reopened.fork_pr_number, Some(1));
@@ -724,12 +730,16 @@ mod tests {
                 research_pack: String::new(),
             }))
             .expect("pub");
-        assert!(store
-            .mark_status("TWEET-20260814-000002", status::ACCEPTED)
-            .expect("acc"));
-        assert!(store
-            .mark_status_from("TWEET-20260814-000002", status::ACCEPTED, status::PUBLISHED)
-            .expect("pubst"));
+        assert!(
+            store
+                .mark_status("TWEET-20260814-000002", status::ACCEPTED)
+                .expect("acc")
+        );
+        assert!(
+            store
+                .mark_status_from("TWEET-20260814-000002", status::ACCEPTED, status::PUBLISHED)
+                .expect("pubst")
+        );
         assert_eq!(
             store.list_by_id_prefix("TWEET-", 10).expect("hide").len(),
             0

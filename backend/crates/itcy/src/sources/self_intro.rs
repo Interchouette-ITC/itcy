@@ -12,13 +12,13 @@ use crate::llm::clock::today_context_line;
 use crate::llm::disclosure::with_disclosure;
 use crate::llm::router::{FailoverRouter, TaskKind};
 use crate::prompts::{
-    self_user_message, AI_CMO, CREATIVE_LINKEDIN, CREATIVE_X, FORM_CRAFT_LINKEDIN, FORM_CRAFT_X,
-    SELF_SYSTEM_CORE, WHO_IS_WHO,
+    AI_CMO, CREATIVE_LINKEDIN, CREATIVE_X, FORM_CRAFT_LINKEDIN, FORM_CRAFT_X, SELF_SYSTEM_CORE,
+    WHO_IS_WHO, self_user_message,
 };
 use crate::sources::itc_digest::build_itcy_self_pack;
 use crate::sources::rag::{
-    begin_load_session_dir, checkpoint_building_pack, end_session_best_effort, log_pipeline_banner,
-    resolve_session_draft_id, GroundedDraft, RagError, MAX_TOOL_ROUNDS,
+    GroundedDraft, MAX_TOOL_ROUNDS, RagError, begin_load_session_dir, checkpoint_building_pack,
+    end_session_best_effort, log_pipeline_banner, resolve_session_draft_id,
 };
 use crate::sources::tweet_footer::{
     coerce_tweet_body, ensure_tweet_cite_line, in_tweet_publisher_url, pick_tweet_cite_options,

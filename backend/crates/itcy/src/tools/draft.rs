@@ -3,7 +3,7 @@
 
 //! `draft_status` - authoritative Draft row from `runtime.db` (never invent status).
 
-use crate::bat::store::{status, DraftStore, StoredDraft};
+use crate::bat::store::{DraftStore, StoredDraft, status};
 use crate::llm::client::LlmError;
 use std::path::Path;
 
@@ -126,7 +126,7 @@ pub fn parse_draft_id_arg(arguments: &str) -> Result<String, LlmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bat::store::{stored_from_payload, DraftPayload, DraftStore};
+    use crate::bat::store::{DraftPayload, DraftStore, stored_from_payload};
     use tempfile::tempdir;
 
     #[test]

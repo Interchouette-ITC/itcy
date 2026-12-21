@@ -21,6 +21,7 @@ import {
 import {
   activeComposerScope,
   composerBox,
+  composerHasPendingText,
   composerText,
   profilePostButton,
   replyButton,
@@ -126,17 +127,16 @@ async function captureOverlay(page, label) {
 }
 
 function laterButton(page) {
-  // Exact-ish label only. Do not match Skip to home timeline (/skip/) or
-  // tweet copy that contains "later".
-  return page
-    .getByRole("button", { name: /^(maybe\s+)?later$|^plus tard$|^not now$/i })
-    .or(page.getByText(/^(maybe\s+)?later$|^plus tard$/i))
+  const label = /^(?:(?:maybe\s+)?later|plus tard|not now|pas maintenant)$/i;
+  return page.getByRole("button", { name: label })
+    .or(page.getByRole("link", { name: label }))
+    .filter({ visible: true })
     .first();
 }
 
-async function clickOrDump(page, loc, label) {
+async function clickOrDump(page, loc, label, force = true) {
   try {
-    await loc.click({ timeout: 8000, force: true });
+    await loc.click({ timeout: 8000, force });
   } catch (e) {
     const cap = await captureOverlay(page, `click-${label}`);
     fail(
@@ -152,7 +152,7 @@ async function tryDismissOverlay(page) {
     return false;
   }
   await captureOverlay(page, "overlay");
-  await clickOrDump(page, later, "Later");
+  await clickOrDump(page, later, "Later", false);
   await page.waitForTimeout(1000);
   if (await later.isVisible().catch(() => false)) {
     const cap2 = await captureOverlay(page, "overlay-still");
@@ -302,26 +302,6 @@ async function findPostButton(scope) {
   return submitPostButton(scope);
 }
 
-async function waitPostButtonEnabled(btn, waitPage) {
-  for (let i = 0; i < 40; i++) {
-    if (await btn.isEnabled()) return;
-    await waitPage.waitForTimeout(250);
-  }
-  if (!(await btn.isEnabled())) {
-    await failIfRejected(waitPage, "post-disabled-rejected");
-    const cap = await captureOverlay(waitPage, "post-disabled");
-    fail(
-      `Post/Reply button stayed disabled in active composer. screenshot=${relArtifact(cap.png)} html=${relArtifact(cap.html)}`
-    );
-  }
-}
-
-async function composerStillOpen(scope) {
-  return composerBox(scope)
-    .isVisible()
-    .catch(() => false);
-}
-
 async function failIfRejected(waitPage, label) {
   const reason = detectPostRejectReason(
     await waitPage.evaluate(() => document.body?.innerText || "")
@@ -333,20 +313,60 @@ async function failIfRejected(waitPage, label) {
 
 /**
  * Submit compose and return the toast status href when X shows one.
- * Prefer Ctrl+Enter (Draft.js), then the dialog Post button - not force-click
- * on whichever tweetButton* appears first in the full page DOM.
+ * Submit once with Ctrl+Enter, never a second Post click on uncertain outcomes.
+ * An empty inline reply composer stays visible after successful submission.
+ * UI acknowledgement is only a hint; callers verify the published text/parent.
  * Must capture toast HERE: resolveAfterPost navigates away and destroys it.
  * @returns {Promise<string|null>}
  */
-async function clickPost(scope) {
+async function clickPost(scope, text, beforeSubmit) {
   const waitPage =
     typeof scope.waitForTimeout === "function" ? scope : scope.page();
-  const btn = await findPostButton(scope);
-  await btn.waitFor({ state: "visible", timeout: 15000 });
-  await waitPostButtonEnabled(btn, waitPage);
-
-  const box = composerBox(scope);
-  await box.click({ timeout: 8000 }).catch(() => {});
+  const composeUrl = waitPage.url();
+  const deadline = Date.now() + 15000;
+  let recheckComposer = false;
+  while (true) {
+    if (await tryDismissOverlay(waitPage)) {
+      if (waitPage.url() !== composeUrl) {
+        fail("dismissing the popup changed the compose page; nothing submitted");
+      }
+      recheckComposer = true;
+    }
+    if (recheckComposer) {
+      scope = await activeComposerScope(waitPage);
+      const box = composerBox(scope);
+      if (await box.isVisible()) {
+        const draft = await composerText(box);
+        if (!draft.trim()) await fillComposer(waitPage, text, scope);
+        recheckComposer = false;
+      }
+    }
+    const btn = await findPostButton(scope);
+    const visible = await btn.isVisible();
+    const box = composerBox(scope);
+    if (!recheckComposer && visible && await btn.isEnabled({ timeout: 500 }) && await box.isVisible()) {
+      try {
+        await box.click({ timeout: 500 });
+        const draft = await box.evaluate((el) => ({
+          focused: el.contains(document.activeElement),
+          text: typeof el.value === "string" ? el.value : el.innerText,
+        }), undefined, { timeout: 500 });
+        if (!composerTextMatches(draft.text, text)) {
+          fail("active composer no longer contains the approved text; nothing submitted");
+        }
+        if (draft.focused) break;
+      } catch (error) {
+        if (error.name !== "TimeoutError") throw error;
+      }
+    }
+    if (Date.now() >= deadline) {
+      await failIfRejected(waitPage, "submit-control-rejected");
+      const cap = await captureOverlay(waitPage, "submit-not-ready");
+      fail(`Post/Reply composer not ready; nothing submitted. screenshot=${relArtifact(cap.png)} html=${relArtifact(cap.html)}`);
+    }
+    await waitPage.waitForTimeout(250);
+  }
+  beforeSubmit();
   // Native X shortcut - more reliable than force-clicking a covered Post button.
   await waitPage.keyboard.press("Control+Enter");
 
@@ -360,8 +380,9 @@ async function clickPost(scope) {
     }
     await failIfRejected(waitPage, "post-rejected");
     toastHref = await readToastHref(waitPage);
-    const boxUp = await composerStillOpen(scope);
-    if (toastHref || !boxUp) {
+    if (toastHref) return toastHref;
+    const pending = await composerHasPendingText(scope);
+    if (!pending) {
       if (!toastHref) {
         for (let j = 0; j < 12; j++) {
           toastHref = await readToastHref(waitPage);
@@ -378,9 +399,8 @@ async function clickPost(scope) {
   }
   await failIfRejected(waitPage, "post-rejected");
   const cap = await captureOverlay(waitPage, "post-no-confirm");
-  const still = await composerStillOpen(scope);
-  fail(
-    `Post did not clear composer or show toast (composer_still_open=${still}); submission outcome is unknown, verify before retrying. screenshot=${relArtifact(cap.png)}`
+  process.stderr.write(
+    `X submit had no UI acknowledgement; verifying the published status without resubmitting. screenshot=${relArtifact(cap.png)}\n`
   );
   return null;
 }
@@ -451,6 +471,7 @@ async function postReply(replyPage, replyText, parent, excludeIds, beforeId) {
   const existingIds = beforeScan.articles.flatMap((article) =>
     article.statusHrefs.map((href) => href.match(/\/status\/(\d+)$/)?.[1]).filter(Boolean)
   );
+  await tryDismissOverlay(replyPage);
   const btn = replyButton(replyPage, parent.id);
   try {
     await btn.waitFor({ state: "visible", timeout: 20000 });
@@ -460,13 +481,15 @@ async function postReply(replyPage, replyText, parent, excludeIds, beforeId) {
   }
   await btn.click();
   await replyPage.waitForTimeout(800);
+  await tryDismissOverlay(replyPage);
   const scope = await activeComposerScope(replyPage);
   await fillComposer(replyPage, replyText, scope);
-  if (inReplyToId) {
-    pendingStandaloneReply = true;
-    process.stderr.write("X reply submission outcome unknown until confirmation; verify before retrying.\n");
-  }
-  const toastHref = await clickPost(scope);
+  const toastHref = await clickPost(scope, replyText, () => {
+    if (inReplyToId) {
+      pendingStandaloneReply = true;
+      process.stderr.write("X reply submission outcome unknown until confirmation; verify before retrying.\n");
+    }
+  });
   const skip = excludeIds.concat([parent.id], existingIds);
   let found = resolvePostedStatus({
     toastHref,
@@ -531,8 +554,9 @@ async function postRootTweet(rootPage, text, quoteId, excludeIds, beforeId) {
   if (quoteId) {
     const scope = await openQuoteComposer(rootPage, quoteId);
     await fillComposer(rootPage, text, scope);
-    pendingThreadRoot = { id: "unresolved", url: "unresolved" };
-    rootToastHref = await clickPost(scope);
+    rootToastHref = await clickPost(scope, text, () => {
+      pendingThreadRoot = { id: "unresolved", url: "unresolved" };
+    });
   } else {
     await clickProfilePost(rootPage);
     if (looksLoggedOut(rootPage.url(), await rootPage.content())) {
@@ -545,8 +569,9 @@ async function postRootTweet(rootPage, text, quoteId, excludeIds, beforeId) {
     }
     const scope = await activeComposerScope(rootPage);
     await fillComposer(rootPage, text, scope);
-    pendingThreadRoot = { id: "unresolved", url: "unresolved" };
-    rootToastHref = await clickPost(scope);
+    rootToastHref = await clickPost(scope, text, () => {
+      pendingThreadRoot = { id: "unresolved", url: "unresolved" };
+    });
   }
 
   pendingThreadRoot = { id: "unresolved", url: rootToastHref || "unresolved" };

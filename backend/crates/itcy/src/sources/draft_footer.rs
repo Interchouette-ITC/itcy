@@ -33,11 +33,11 @@ pub enum DraftFooterError {
 ///
 /// Returns [`DraftFooterError::Db`] on `SQLite` failure, or [`DraftFooterError::Other`] for path/IO failures.
 pub fn next_draft_id(db_path: &Path) -> Result<String, DraftFooterError> {
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| DraftFooterError::Other(format!("create parent: {e}")))?;
-        }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| DraftFooterError::Other(format!("create parent: {e}")))?;
     }
     let conn = open_configured(db_path)?;
     conn.execute_batch(CODE_SCHEMA)?;
@@ -448,11 +448,7 @@ pub fn aerate_linkedin_draft(text: &str) -> String {
         }
         out.push_str(block.trim());
     }
-    if out.is_empty() {
-        text
-    } else {
-        out
-    }
+    if out.is_empty() { text } else { out }
 }
 
 /// Weave emoji-only paragraphs onto the following prose paragraph (`🔧\n\nHook` → `🔧 Hook`).
@@ -703,10 +699,13 @@ fn looks_like_page_title_lede(t: &str) -> bool {
         return false;
     }
     // Real LinkedIn ledes open with a context emoji (📜 …), not a CMS title.
-    if let Some(c) = t.chars().next() {
-        if !c.is_ascii() && !c.is_alphanumeric() && c != '@' && c != '#' {
-            return false;
-        }
+    if let Some(c) = t.chars().next()
+        && !c.is_ascii()
+        && !c.is_alphanumeric()
+        && c != '@'
+        && c != '#'
+    {
+        return false;
     }
     if t.contains(" | @") {
         return true;
@@ -933,10 +932,10 @@ pub fn extract_rework_removes(instructions: &str) -> Vec<String> {
                 let raw = line[..cut].trim().trim_end_matches(['.', ',', ';']);
                 (!raw.is_empty()).then(|| raw.to_string())
             };
-            if let Some(p) = phrase {
-                if p.chars().count() >= 2 {
-                    out.push(p);
-                }
+            if let Some(p) = phrase
+                && p.chars().count() >= 2
+            {
+                out.push(p);
             }
             search_from = after_kw;
         }
@@ -1508,11 +1507,7 @@ fn take_directive_span_ending_at(before: &str) -> Option<&str> {
     // Unquoted multi-word name: take from last connector / start.
     let start = t.rfind([',', ';', '.', '|', '(']).map_or(0, |i| i + 1);
     let name = t[start..].trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
 /// Operator `quote` keyword values from a brief (draft / tweet / rework).
@@ -2085,8 +2080,7 @@ mod tests {
     #[test]
     fn propose_forced_cite_first_even_when_body_prefers_pew() {
         let digest_url = "https://decrypt.co/376271/chatgpt-web-ai-written-pew";
-        let pew =
-            "https://www.pewresearch.org/data-labs/2026/08/20/how-much-of-the-internet-is-written-with-ai/";
+        let pew = "https://www.pewresearch.org/data-labs/2026/08/20/how-much-of-the-internet-is-written-with-ai/";
         let pack = vec![
             digest_url.into(),
             pew.into(),
@@ -2507,9 +2501,11 @@ That distinction between embedded PostgreSQL and a runtime for embedding arbitra
             extract_brief_quotes("topic, quote: Hello world. cite https://example.com/a"),
             vec!["Hello world.".to_string()]
         );
-        assert!(missing_required_quoted_spans("no slogan here", &required)
-            .iter()
-            .any(|s| s.contains("Ship the App")));
+        assert!(
+            missing_required_quoted_spans("no slogan here", &required)
+                .iter()
+                .any(|s| s.contains("Ship the App"))
+        );
         assert_eq!(
             missing_required_quoted_spans(
                 "We say \"Ship the App, not the Plumbing.\" today",
@@ -2594,8 +2590,7 @@ It's part of the Pydantic Stack, which includes Pydantic AI.";
     #[test]
     fn rework_replace_keyword_applies_each_pair() {
         // Hard keyword form: one replace per swap.
-        let instr =
-            "replace \"@wasmerio\" to \"Wasmer\" replace \"Bytecode Alliance\" to \"@bytecodealliance\"";
+        let instr = "replace \"@wasmerio\" to \"Wasmer\" replace \"Bytecode Alliance\" to \"@bytecodealliance\"";
         assert_eq!(
             extract_rework_replaces(instr),
             vec![
@@ -2604,8 +2599,7 @@ It's part of the Pydantic Stack, which includes Pydantic AI.";
             ]
         );
         assert!(rework_instructions_are_keyword_edits_only(instr));
-        let prior =
-            "Built by the Bytecode Alliance, powering Wasmtime and @wasmerio with LLVM-rival speed.";
+        let prior = "Built by the Bytecode Alliance, powering Wasmtime and @wasmerio with LLVM-rival speed.";
         let out = apply_rework_keyword_edits(prior, instr);
         assert!(
             out.contains("Wasmer") && !out.contains("@wasmerio"),

@@ -187,8 +187,8 @@ fn reject_empty_assistant_content(response: &LlmResponse, task: &str) -> Result<
 mod tests {
     use super::*;
     use crate::llm::client::{LlmRole, LlmToolCall, LlmUsage};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockTools;
 

@@ -351,10 +351,10 @@ fn ack_propose(cmd: &str, digest_id: Option<&str>, indices: &[i32]) -> String {
 #[must_use]
 pub fn normalize_user_text(text: &str) -> String {
     let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("<@") {
-        if let Some(idx) = rest.find('>') {
-            return rest[idx + 1..].trim().to_string();
-        }
+    if let Some(rest) = trimmed.strip_prefix("<@")
+        && let Some(idx) = rest.find('>')
+    {
+        return rest[idx + 1..].trim().to_string();
     }
     trimmed.to_string()
 }
@@ -1005,7 +1005,7 @@ pub const fn help_text() -> &'static str {
      • `/enrich <url>` - enrich corpus with a personal LinkedIn post (Tor)\n\
      • `/ingest <url>` - ingest public article or LinkedIn Pulse (clearnet)\n\
      • `/handle_add <name> <@linkedin|url> <@x|url>` - append LinkedIn/X handles (last two must be @ or https; hot reload)\n\
-     • `/daily_digest` - 20 press + 20 For you + 20 Following + 20 tweet searches + 10 Interchouette (5 draft / 5 tweet) into `#daily-digest`\n\
+     • `/daily_digest` - up to 40 press + 60 Rust + 20 For you + 20 Following + 20 tweet searches + 10 Interchouette (5 draft / 5 tweet) into `#daily-digest`\n\
      • `/propose_draft` - new draft from corpus (resolves a subject from LinkedIn/corpus memory)\n\
      • `/propose_draft <DIGEST-…>, <1|1,3>` or `/propose_draft <N>` - new drafts from that digest's propositions\n\
      • `/tweet_about <subject>, <instructions>` - tweet; `cite https://…` locks the link; `quote …` must appear in the body\n\
@@ -1226,10 +1226,12 @@ Amp commentary here.\n\n\
 
     #[test]
     fn inline_slash_absent_when_only_draft_id() {
-        assert!(parse_inline_slash_text(
-            "this is a test of freeform, what is current situation on DRAFT-20260815-000043"
-        )
-        .is_none());
+        assert!(
+            parse_inline_slash_text(
+                "this is a test of freeform, what is current situation on DRAFT-20260815-000043"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1908,8 +1910,7 @@ Amp commentary here.\n\n\
         ));
         assert!(parse_slash_command("/ingest", lk).is_err());
         let pulse = "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert/?trackingId=abc";
-        let expected =
-            "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert";
+        let expected = "https://www.linkedin.com/pulse/when-you-start-speaking-emojis-engage-your-consumers-adrien-lepert";
         assert!(matches!(
             parse_slash_command("/ingest", pulse).unwrap(),
             OperatorCommand::Ingest { url } if url == expected

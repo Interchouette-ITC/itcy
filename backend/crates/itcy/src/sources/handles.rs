@@ -418,10 +418,10 @@ fn trim_glued_site_suffix(at: &str) -> String {
     let body = at.trim_start_matches('@');
     let lower = body.to_ascii_lowercase();
     for suffix in ["linkedin", "twitter"] {
-        if let Some(prefix) = lower.strip_suffix(suffix) {
-            if prefix.len() >= 2 {
-                return format!("@{}", &body[..prefix.len()]);
-            }
+        if let Some(prefix) = lower.strip_suffix(suffix)
+            && prefix.len() >= 2
+        {
+            return format!("@{}", &body[..prefix.len()]);
         }
     }
     at.to_string()
@@ -532,15 +532,15 @@ fn sanitize_handle_entry(mut entry: HandleEntry) -> HandleEntry {
     if !entry.x_url.is_empty() {
         entry.x_url = sanitize_profile_url(&entry.x_url);
     }
-    if entry.linkedin.is_empty() {
-        if let Some(slug) = linkedin_slug_from_url(&entry.linkedin_url) {
-            entry.linkedin = format!("@{slug}");
-        }
+    if entry.linkedin.is_empty()
+        && let Some(slug) = linkedin_slug_from_url(&entry.linkedin_url)
+    {
+        entry.linkedin = format!("@{slug}");
     }
-    if entry.x.is_empty() {
-        if let Some(slug) = x_slug_from_url(&entry.x_url) {
-            entry.x = format!("@{slug}");
-        }
+    if entry.x.is_empty()
+        && let Some(slug) = x_slug_from_url(&entry.x_url)
+    {
+        entry.x = format!("@{slug}");
     }
     entry
 }
@@ -892,10 +892,11 @@ fn ensure_named_handle_in_body(
 fn name_labels_for_body_match(name: &str) -> Vec<String> {
     let name = name.trim();
     let mut out = vec![name.to_string()];
-    if let Some(first) = name.split_whitespace().next() {
-        if first != name && first.len() >= 5 {
-            out.push(first.to_string());
-        }
+    if let Some(first) = name.split_whitespace().next()
+        && first != name
+        && first.len() >= 5
+    {
+        out.push(first.to_string());
     }
     out
 }
@@ -1585,8 +1586,7 @@ mod tests {
     fn named_cite_beats_article_publisher_on_linkedin() {
         let idx = cite_vs_publisher_index();
         // Named company first; InfoWorld is only the article host.
-        let brief =
-            "GitHub remains the safer system of record https://www.infoworld.com/article/4211505/x.html";
+        let brief = "GitHub remains the safer system of record https://www.infoworld.com/article/4211505/x.html";
         let hit = idx.primary_from_brief(brief).expect("named cite");
         assert_eq!(hit.name, "GitHub");
         assert_eq!(hit.linkedin, "@github");
@@ -1811,7 +1811,7 @@ mod tests {
 
     #[test]
     fn mock_item_15_opus_with_infoworld_handle() {
-        use crate::sources::digest_propose_fixtures::{fixture_d_brief, FIXTURE_D_BAD_BODY};
+        use crate::sources::digest_propose_fixtures::{FIXTURE_D_BAD_BODY, fixture_d_brief};
         let idx = infoworld_index();
         let mut pack = String::from("## ResearchPack\nsubject: Opus\nsummary: cost\n");
         apply_brief_handles_to_pack(&mut pack, &fixture_d_brief(), &idx);

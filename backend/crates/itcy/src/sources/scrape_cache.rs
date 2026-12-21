@@ -7,7 +7,7 @@
 //! forces re-fetching the same activity URLs.
 
 use crate::sqlite::open_configured;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -22,10 +22,10 @@ const SCHEMA_SQL: &str = include_str!(concat!(
 /// Resolves scrape-cache path (`ITCY_SCRAPE_CACHE_DB`, else configured / default).
 #[must_use]
 pub fn resolve_scrape_cache_path(configured: &str) -> PathBuf {
-    if let Ok(env_path) = std::env::var("ITCY_SCRAPE_CACHE_DB") {
-        if !env_path.trim().is_empty() {
-            return PathBuf::from(env_path);
-        }
+    if let Ok(env_path) = std::env::var("ITCY_SCRAPE_CACHE_DB")
+        && !env_path.trim().is_empty()
+    {
+        return PathBuf::from(env_path);
     }
     let raw = if configured.trim().is_empty() {
         DEFAULT_SCRAPE_CACHE_DB
@@ -71,12 +71,12 @@ impl ScrapeCache {
     ///
     /// Returns [`ScrapeCacheError::Open`] on `SQLite` open failure, or [`ScrapeCacheError::Other`] for query failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ScrapeCacheError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    ScrapeCacheError::Other(format!("create parent {}: {e}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                ScrapeCacheError::Other(format!("create parent {}: {e}", parent.display()))
+            })?;
         }
         let conn = open_configured(path.as_ref())?;
         conn.execute_batch(SCHEMA_SQL)

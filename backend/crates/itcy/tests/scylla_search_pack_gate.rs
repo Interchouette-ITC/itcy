@@ -9,13 +9,11 @@ use itcy::sources::draft_footer::pick_link_options;
 use itcy::sources::publisher_url::{evaluate_publisher_probe, filter_reachable_publisher_urls};
 use itcy::sources::tweet_footer::web_search_query;
 
-const SCYLLA_SUBJECT: &str =
-    "ScyllaDB Rustlang driver for ScyllaDB Alternator that achieves ~58% higher throughput than the AWS SDK driver";
+const SCYLLA_SUBJECT: &str = "ScyllaDB Rustlang driver for ScyllaDB Alternator that achieves ~58% higher throughput than the AWS SDK driver";
 
 const BLOG_2026: &str =
     "https://www.scylladb.com/2026/08/27/new-rust-driver-for-scylladbs-dynamodb-api/";
-const FUTURUM: &str =
-    "https://futurumgroup.com/insights/scylladbs-rust-driver-delivers-58-throughput-gain-for-dynamodb-users/";
+const FUTURUM: &str = "https://futurumgroup.com/insights/scylladbs-rust-driver-delivers-58-throughput-gain-for-dynamodb-users/";
 
 /// Pack merge order: SERP extracted first, then browsed, then LLM pack text.
 fn pack_urls_from_load(
@@ -123,15 +121,17 @@ async fn scylla_pack_pipeline_keeps_three_links_after_probe() {
 #[tokio::test]
 #[ignore = "live SERP; run with --ignored"]
 async fn scylla_live_serp_yields_obvious_first_links() {
-    use itcy::tools::{resolve_host_browser_cmd, HostBrowser};
+    use itcy::tools::{HostBrowser, resolve_host_browser_cmd};
 
     let query = web_search_query(SCYLLA_SUBJECT, "");
     assert_eq!(query, SCYLLA_SUBJECT);
 
-    let browser = HostBrowser::spawn(&resolve_host_browser_cmd())
-        .await
-        .expect("browser");
-    let out = browser.web_search(&query, None).await.expect("web_search");
+    let out = {
+        let browser = HostBrowser::spawn(&resolve_host_browser_cmd())
+            .await
+            .expect("browser");
+        browser.web_search(&query, None).await.expect("web_search")
+    };
     let lower = out.to_ascii_lowercase();
     assert!(
         lower.contains("scylladb.com/2026/08/27/new-rust-driver"),

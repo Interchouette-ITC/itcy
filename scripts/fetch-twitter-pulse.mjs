@@ -7,6 +7,7 @@
 // Digest home: For you tab then Following tab (chronological follows), then searches (f=live).
 import { createRequire } from "node:module";
 import { digestSearchLimit } from "./twitter-digest-search.mjs";
+import { clickHomeTab, collectOnce, collectPulse } from "./twitter-pulse-ui.mjs";
 
 const requireFrom = process.env.PLAYWRIGHT_REQUIRE_FROM;
 if (!requireFrom) {
@@ -54,108 +55,14 @@ function handleFromStatusUrl(url) {
   return h;
 }
 
-async function collectOnce(page, lane, queryTag, limit) {
-  return page.evaluate(
-    ({ laneName, queryName, maxHits }) => {
-      function acceptPublisherHref(href) {
-        if (!href || typeof href !== "string") return null;
-        const u = href.trim().split("?")[0].split("#")[0];
-        if (!u.startsWith("http://") && !u.startsWith("https://")) return null;
-        let host = "";
-        try {
-          host = new URL(u).hostname.toLowerCase();
-        } catch {
-          return null;
-        }
-        if (host === "x.com" || host === "twitter.com" || host === "t.co") {
-          return null;
-        }
-        return u;
-      }
-
-      function tweetBodyWithHrefLinks(article) {
-        if (!article) return "";
-        const tw = article.querySelector('[data-testid="tweetText"]');
-        if (!tw) return "";
-        const clone = tw.cloneNode(true);
-        for (const link of clone.querySelectorAll("a[href]")) {
-          const u = acceptPublisherHref(link.getAttribute("href"));
-          if (u) {
-            link.replaceWith(document.createTextNode(u));
-          }
-        }
-        return (clone.innerText || "").trim();
-      }
-
-      const out = [];
-      const seen = new Set();
-      for (const a of document.querySelectorAll('a[href*="/status/"]')) {
-        const href = a.getAttribute("href") || "";
-        if (!/\/status\/\d+/.test(href)) continue;
-        if (/\/status\/\d+\/(?:analytics|photo|video)\b/.test(href)) continue;
-        const url = href.startsWith("http")
-          ? href.split("?")[0]
-          : `https://x.com${href.split("?")[0]}`;
-        if (seen.has(url)) continue;
-        const article = a.closest("article");
-        let display = "";
-        let handle = "";
-        let body = "";
-        if (article) {
-          const un = article.querySelector('[data-testid="User-Name"]');
-          if (un) {
-            const lines = (un.innerText || "")
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean);
-            display = lines[0] || "";
-            const at = lines.find((l) => l.startsWith("@"));
-            if (at) handle = at.replace(/^@/, "").trim();
-          }
-          const tw = article.querySelector('[data-testid="tweetText"]');
-          body = tweetBodyWithHrefLinks(article);
-          if (body.length < 12 && tw) {
-            body = (article.innerText || "").trim();
-          }
-        }
-        if (!handle) {
-          const m = url.match(/x\.com\/([^/]+)\/status\/\d+/i);
-          if (m && m[1] && m[1] !== "i" && m[1] !== "intent") handle = m[1];
-        }
-        if (body.length < 12) {
-          body = (a.innerText || "").trim();
-        }
-        body = body.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-        if (body.length < 12) body = url;
-        const who = handle
-          ? display
-            ? `${display} @${handle}`
-            : `@${handle}`
-          : display || "unknown";
-        const title = `${who} · ${body}`;
-        seen.add(url);
-        out.push({
-          title,
-          url,
-          subject: body.split(/\s+/).slice(0, 8).join(" "),
-          detail: body,
-          lane: laneName,
-          query: queryName || "",
-        });
-        if (out.length >= maxHits) break;
-      }
-      return out;
-    },
-    { laneName: lane, queryName: queryTag || "", maxHits: limit },
-  );
-}
-
 async function collectWithScroll(page, lane, queryTag, target) {
   const seen = new Set();
   const hits = [];
+  let missingText = 0;
   for (let i = 0; i < MAX_SCROLLS && hits.length < target; i++) {
     const batch = await collectOnce(page, lane, queryTag, target);
-    for (const h of batch) {
+    missingText += batch.missingText;
+    for (const h of batch.hits) {
       if (seen.has(h.url)) continue;
       seen.add(h.url);
       if (!h.query && queryTag) h.query = queryTag;
@@ -170,6 +77,9 @@ async function collectWithScroll(page, lane, queryTag, target) {
     await page.evaluate(() => window.scrollBy(0, Math.floor(window.innerHeight * 0.9)));
     await page.waitForTimeout(1200);
   }
+  if (missingText) {
+    console.error(`twitter pulse: skipped ${missingText} textless post observations in ${lane}${queryTag ? ` (${queryTag})` : ""}`);
+  }
   return hits.slice(0, target);
 }
 
@@ -181,47 +91,12 @@ function assertLoggedIn(page, html, where) {
   }
 }
 
-async function listHomeTabNames(page) {
-  return page.evaluate(() => {
-    const tabs = [...document.querySelectorAll('[role="tab"]')];
-    return tabs.map((t) => ({
-      name: (t.getAttribute("aria-label") || t.innerText || "").replace(/\s+/g, " ").trim(),
-      selected: t.getAttribute("aria-selected"),
-    }));
-  });
-}
-
-async function clickHomeTab(page, nameRe) {
-  let tab = page.getByRole("tab", { name: nameRe }).first();
-  if ((await tab.count()) === 0) {
-    // Home chrome sometimes mounts For you before Following; one short wait + reload.
-    await page.waitForTimeout(2500);
-    tab = page.getByRole("tab", { name: nameRe }).first();
-  }
-  if ((await tab.count()) === 0) {
-    await page.reload({ waitUntil: "domcontentloaded", timeout: 60000 }).catch(() => {});
-    await page.waitForTimeout(2000);
-    tab = page.getByRole("tab", { name: nameRe }).first();
-  }
-  if ((await tab.count()) === 0) {
-    const seen = await listHomeTabNames(page).catch(() => []);
-    const dump = seen.map((t) => JSON.stringify(t)).join(" | ") || "(no role=tab)";
-    throw new Error(`home tab not found: ${nameRe}; seen=${dump}`);
-  }
-  const selected = await tab.getAttribute("aria-selected");
-  if (selected !== "true") {
-    await tab.click();
-    await page.waitForTimeout(2000);
-  }
-  return tab;
-}
-
 /**
  * Following tab has aria-haspopup=menu and a caret. Second click opens
  * Popular / Recent - never use "Manage timelines".
  */
 async function selectFollowingRecent(page) {
-  const tab = await clickHomeTab(page, /^(Following|Abonnements)$/i);
+  const tab = await clickHomeTab(page, /^(Following|Abonnements)\b/i, "following");
   // Open caret menu on the already-selected Following tab.
   await tab.click();
   await page.waitForTimeout(1200);
@@ -252,36 +127,53 @@ async function scrapeHomeLanes(page) {
   await page.waitForTimeout(2000);
   assertLoggedIn(page, await page.content(), "/home");
 
-  await clickHomeTab(page, /^(For you|Pour vous)$/i);
-  const forYou = await collectWithScroll(page, "for_you", "", TARGET_HITS);
-
-  await selectFollowingRecent(page);
-  const following = await collectWithScroll(page, "following", "", TARGET_HITS);
+  const lanes = { for_you: [], following: [] };
+  for (const lane of ["for_you", "following"]) {
+    try {
+      if (lane === "for_you") {
+        await clickHomeTab(page, /^(For you|Pour vous)\b/i, "for-you");
+      } else {
+        await selectFollowingRecent(page);
+      }
+      lanes[lane] = await collectWithScroll(page, lane, "", TARGET_HITS);
+      console.error(`twitter pulse: ${lane} collected ${lanes[lane].length} readable posts`);
+    } catch (error) {
+      console.error(`twitter pulse: ${lane} collection failed: ${error.message}`);
+    }
+  }
 
   // For you wins on URL collision.
-  const seen = new Set(forYou.map((h) => h.url));
-  const followingDedup = following.filter((h) => !seen.has(h.url));
-  return forYou.concat(followingDedup);
+  const seen = new Set(lanes.for_you.map((h) => h.url));
+  const followingDedup = lanes.following.filter((h) => !seen.has(h.url));
+  return lanes.for_you.concat(followingDedup);
 }
 
 async function scrapeSearches(page, searchQueries) {
   if (searchQueries.length === 0) return [];
   const seenUrl = new Set();
   const hits = [];
-  for (const raw of searchQueries.slice(0, 20)) {
+  for (const raw of mode === "digest" ? searchQueries : searchQueries.slice(0, 20)) {
     const qRaw = raw.trim();
-    const q = encodeURIComponent(withEnglishLang(qRaw));
-    await page.goto(
-      `https://x.com/search?q=${q}&src=typed_query&f=live&lang=en`,
-      { waitUntil: "domcontentloaded", timeout: 60000 },
-    );
-    await page.waitForTimeout(2000);
-    assertLoggedIn(page, await page.content(), "search");
-    const batch = await collectWithScroll(page, "twitter", qRaw, digestSearchLimit(mode, qRaw));
-    for (const h of batch) {
-      if (seenUrl.has(h.url)) continue;
-      seenUrl.add(h.url);
-      hits.push(h);
+    try {
+      const q = encodeURIComponent(withEnglishLang(qRaw));
+      await page.goto(
+        `https://x.com/search?q=${q}&src=typed_query&f=live&lang=en`,
+        { waitUntil: "domcontentloaded", timeout: 60000 },
+      );
+      await page.waitForTimeout(2000);
+      assertLoggedIn(page, await page.content(), "search");
+      const batch = await collectWithScroll(page, "twitter", qRaw, digestSearchLimit(mode, qRaw));
+      console.error(`twitter pulse: search ${qRaw} collected ${batch.length} readable posts`);
+      for (const h of batch) {
+        if (seenUrl.has(h.url)) continue;
+        seenUrl.add(h.url);
+        hits.push(h);
+      }
+    } catch (error) {
+      console.error(`twitter pulse: search ${qRaw} failed: ${error.message}`);
+      const failedPage = page;
+      page = await page.context().newPage();
+      await failedPage.close();
     }
   }
   return hits;
@@ -304,20 +196,17 @@ const page = await singlePage(context);
 
 let hits = [];
 try {
-  if (mode === "following") {
-    hits = await scrapeHomeLanes(page);
-  } else if (mode === "search") {
-    if (queries.length === 0) throw new Error("search query empty");
-    hits = await scrapeSearches(page, queries);
-  } else if (mode === "digest") {
-    hits = await scrapeHomeLanes(page);
-    hits = hits.concat(await scrapeSearches(page, queries));
-  } else {
+  if (!["following", "search", "digest"].includes(mode)) {
     throw new Error(`unknown mode ${mode}`);
   }
-  process.stdout.write(JSON.stringify(hits));
-  process.exit(0);
+  if (mode === "search" && queries.length === 0) throw new Error("search query empty");
+  hits = await collectPulse(mode, queries, () => scrapeHomeLanes(page), scrapeSearches.bind(null, page), console.error);
+  await new Promise((resolve, reject) => {
+    process.stdout.write(JSON.stringify(hits), (error) => error ? reject(error) : resolve());
+  });
 } catch (e) {
   console.error(e && e.message ? e.message : String(e));
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
 }
