@@ -347,16 +347,69 @@ fn ack_propose(cmd: &str, digest_id: Option<&str>, indices: &[i32]) -> String {
     }
 }
 
-/// Strips a leading `<@BOTID>` mention and trims.
+/// Strips a trailing Slack client attribution footer like `*Sent using* <@U...|App>`.
+fn strip_slack_client_footer(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    if !trimmed.ends_with('>') {
+        return trimmed;
+    }
+    let Some(mention_start) = trimmed.rfind("<@") else {
+        return trimmed;
+    };
+    let mention = &trimmed[mention_start..];
+    if mention.contains(char::is_whitespace) {
+        return trimmed;
+    }
+    let before_mention = trimmed[..mention_start].trim_end();
+    let Some(before_marker) = before_mention
+        .strip_suffix("*Sent using*")
+        .or_else(|| before_mention.strip_suffix("Sent using"))
+    else {
+        return trimmed;
+    };
+    if before_marker.is_empty() || before_marker.ends_with(char::is_whitespace) {
+        before_marker.trim_end()
+    } else {
+        trimmed
+    }
+}
+
+/// Unwraps Slack link markup `<https://...|label>` or `<https://...>` to the bare URL.
+fn unwrap_slack_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let is_http = after_open.starts_with("https://") || after_open.starts_with("http://");
+        if is_http
+            && let Some(close) = after_open.find('>')
+            && !after_open[..close].contains(char::is_whitespace)
+        {
+            let inner = &after_open[..close];
+            let url = inner.split_once('|').map_or(inner, |(u, _)| u);
+            out.push_str(url);
+            rest = &after_open[close + 1..];
+            continue;
+        }
+        out.push('<');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Strips trailing Slack client footer, leading `<@BOTID>` mention, and Slack URL markup.
 #[must_use]
 pub fn normalize_user_text(text: &str) -> String {
-    let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("<@")
+    let stripped = strip_slack_client_footer(text);
+    let mut cur = stripped.trim();
+    if let Some(rest) = cur.strip_prefix("<@")
         && let Some(idx) = rest.find('>')
     {
-        return rest[idx + 1..].trim().to_string();
+        cur = rest[idx + 1..].trim();
     }
-    trimmed.to_string()
+    unwrap_slack_links(cur)
 }
 
 /// Maps exact channel text to help/status only (workflows are slash).
@@ -732,7 +785,8 @@ fn parse_tweet_slash(cmd: &str, args: &str) -> Option<Result<OperatorCommand, St
 }
 
 fn parse_slash_url(args: &str) -> Result<String, String> {
-    let t = args.trim();
+    let cleaned = unwrap_slack_links(strip_slack_client_footer(args).trim());
+    let t = cleaned.trim();
     if t.is_empty() {
         return Err("usage: pass one https:// URL".into());
     }
@@ -2223,5 +2277,68 @@ Amp commentary here.\n\n\
 • subject: `today learned that git checkout`\n\
 • preview: long body…";
         assert_eq!(slash_reply_headline(reply), "Enrich complete");
+    }
+
+    #[test]
+    fn normalize_strips_slack_sent_using_footer() {
+        assert_eq!(
+            normalize_user_text(
+                "/propose_draft DIGEST-20261223-000074, 85
+*Sent using* <@U0CTNRN0FHB|Build>"
+            ),
+            "/propose_draft DIGEST-20261223-000074, 85"
+        );
+        assert_eq!(
+            normalize_user_text(
+                "/rework TWEET-20261223-000001, shorter Sent using <@U0CTNRN0FHB|Build>"
+            ),
+            "/rework TWEET-20261223-000001, shorter"
+        );
+        assert_eq!(
+            normalize_user_text("I sent using curl <@U123>"),
+            "I sent using curl <@U123>"
+        );
+    }
+
+    #[test]
+    fn normalize_unwraps_slack_links_and_keeps_mentions() {
+        assert_eq!(
+            normalize_user_text(
+                "<@U0BOT> /ingest <https://seanmonstar.com/blog/rising-cost-of-hyper-security/|seanmonstar.com/blog/rising-cost-of-hyper-security>
+*Sent using* <@U0CTNRN0FHB|Build>"
+            ),
+            "/ingest https://seanmonstar.com/blog/rising-cost-of-hyper-security/"
+        );
+        assert_eq!(
+            normalize_user_text("/ingest <https://example.com/a>"),
+            "/ingest https://example.com/a"
+        );
+        assert_eq!(
+            normalize_user_text("hi <@U123> check <#C456|itcy>"),
+            "hi <@U123> check <#C456|itcy>"
+        );
+    }
+
+    #[test]
+    fn inline_slash_parses_propose_and_ingest_with_slack_markup() {
+        assert_eq!(
+            classify_channel_text(
+                "/propose_draft DIGEST-20261223-000074, 85
+*Sent using* <@U0CTNRN0FHB|Build>"
+            ),
+            ChannelTextKind::InlineSlash(Ok(OperatorCommand::ProposeDraft {
+                digest_id: Some("DIGEST-20261223-000074".into()),
+                indices: vec![85],
+            }))
+        );
+        assert_eq!(
+            classify_channel_text(
+                "/ingest <https://example.com/post|example.com/post>
+*Sent using* <@U0CTNRN0FHB|Build>"
+            ),
+            ChannelTextKind::InlineSlash(Ok(OperatorCommand::Ingest {
+                url: "https://example.com/post".into(),
+            }))
+        );
     }
 }
