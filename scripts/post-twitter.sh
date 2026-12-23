@@ -103,6 +103,8 @@ fi
 RUN_ROOT="${ITCY_TWITTER_RUN_DIR:-${ROOT}/pw/profile-x-run}"
 # shellcheck source=lib/twitter-brave-lock.sh
 . "${ROOT}/scripts/lib/twitter-brave-lock.sh"
+# shellcheck source=lib/twitter-brave-display.sh
+. "${ROOT}/scripts/lib/twitter-brave-display.sh"
 twitter_brave_acquire_lock "${RUN_ROOT}" || exit 1
 WORK="${RUN_ROOT}/run-$$"
 BRAVE_PID=""
@@ -174,6 +176,7 @@ BRAVE_ARGS_BASE=(
 if [[ "${HEADLESS}" == "1" ]]; then
   BRAVE_ARGS_BASE+=(--headless=new)
 fi
+twitter_brave_ensure_display || exit 1
 
 PREFERRED_PORT="${ITCY_TWITTER_CDP_PORT:-}"
 PORT_CANDIDATES=()
@@ -185,7 +188,9 @@ for p in $(seq 9230 9299); do
 done
 
 ready=0
+LAST_PORT=""
 for try_port in "${PORT_CANDIDATES[@]}"; do
+  LAST_PORT="${try_port}"
   if ! twitter_brave_port_free "${try_port}"; then
     continue
   fi
@@ -218,7 +223,7 @@ for try_port in "${PORT_CANDIDATES[@]}"; do
 done
 
 if [[ "${ready}" != "1" ]]; then
-  echo "Brave CDP not ready on any port 9230-9299 (see ${BRAVE_LOG})" >&2
+  twitter_brave_cdp_fail "${CDP_PORT:-${LAST_PORT:-9230}}" "${BRAVE_LOG}"
   exit 1
 fi
 

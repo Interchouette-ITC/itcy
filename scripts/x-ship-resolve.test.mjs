@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -119,6 +120,7 @@ test("ship scripts take brave.lock (no concurrent CDP steal)", () => {
       "utf8"
     );
     assert.match(src, /twitter_brave_acquire_lock/, name);
+    assert.match(src, /twitter_brave_ensure_display/, name);
     assert.match(src, /nohup "\$\{BROWSER_BIN\}"[\s\S]*?9>&- &/, `${name} must not pass the lock to Brave`);
     assert.match(
       src,
@@ -404,6 +406,82 @@ test("resolvePostedStatus falls back to profile when toast missing", () => {
   assert.equal(found.via, "profile");
 });
 
+test("stale DISPLAY is replaced with a live owned X socket", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "itcy-x11-"));
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "itcy-xdpy-"));
+  const helper = fileURLToPath(new URL("./lib/twitter-brave-display.sh", import.meta.url));
+  const servers = [];
+  try {
+    fs.writeFileSync(
+      path.join(fakeBin, "xdpyinfo"),
+      `#!/bin/sh
+case "\${DISPLAY}" in
+  :12|:12.0) exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    servers.push(await listenUnix(path.join(dir, "X11")));
+    servers.push(await listenUnix(path.join(dir, "X12")));
+    const child = spawnSync(
+      "bash",
+      [
+        "-c",
+        `. "$1"
+         twitter_brave_ensure_display
+         printf '%s' "$DISPLAY"`,
+        "bash",
+        helper,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          DISPLAY: ":11.0",
+          ITCY_X11_UNIX_DIR: dir,
+          ITCY_TWITTER_HEADLESS: "0",
+          HEADLESS: "0",
+        },
+      }
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout, ":12");
+    assert.match(child.stderr, /DISPLAY=:11\.0 is not usable; using :12/);
+  } finally {
+    for (const server of servers) {
+      server.close();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+test("headed Brave refuses when no owned X display is live", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "itcy-x11-empty-"));
+  const helper = fileURLToPath(new URL("./lib/twitter-brave-display.sh", import.meta.url));
+  try {
+    const child = spawnSync(
+      "bash",
+      ["-c", `. "$1"; twitter_brave_ensure_display`, "bash", helper],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          DISPLAY: ":11.0",
+          ITCY_X11_UNIX_DIR: dir,
+          HEADLESS: "0",
+        },
+      }
+    );
+    assert.notEqual(child.status, 0);
+    assert.match(child.stderr, /no live X display for headed Brave/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("resolvePostedStatus ignores toast that is not newer than beforeId", () => {
   const before = "2091000000000000000";
   const found = resolvePostedStatus({
@@ -414,3 +492,11 @@ test("resolvePostedStatus ignores toast that is not newer than beforeId", () => 
   });
   assert.equal(found, null);
 });
+
+function listenUnix(socketPath) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(socketPath, () => resolve(server));
+  });
+}
