@@ -368,6 +368,24 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
 
     pub(crate) async fn tweet_reply(&self, topic: &str, instructions: &str) -> String {
         let operator_brief = compose_operator_brief(topic, instructions);
+        if crate::sources::tweet_footer::draft_about_missing_operator_source(&operator_brief) {
+            return crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK.to_string();
+        }
+        let tweet_id = self.alloc_building_tweet(topic);
+        self.start_tweet_research_session(&operator_brief, &tweet_id, topic, instructions)
+            .await;
+        let built = build_grounded_tweet(
+            &self.llm,
+            &self.config.state_db_path,
+            self.embed.as_ref(),
+            &operator_brief,
+            Some(self.tools.as_ref()),
+        )
+        .await;
+        self.finish_tweet_reply(topic, &operator_brief, &tweet_id, built)
+    }
+
+    fn alloc_building_tweet(&self, topic: &str) -> String {
         let tweet_id = crate::sources::tweet_footer::next_tweet_id(&self.config.state_db_path)
             .unwrap_or_else(|e| {
                 warn!(error = %e, "slack: tweet id allocate failed; using fallback");
@@ -378,9 +396,19 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
         {
             warn!(error = %e, tweet_id = %tweet_id, "slack: tweet building stub persist failed");
         }
+        tweet_id
+    }
+
+    async fn start_tweet_research_session(
+        &self,
+        operator_brief: &str,
+        tweet_id: &str,
+        topic: &str,
+        instructions: &str,
+    ) {
         match self
             .tools
-            .begin_research_session(&operator_brief, &tweet_id)
+            .begin_research_session(operator_brief, tweet_id)
             .await
         {
             Ok(dir) => {
@@ -396,18 +424,27 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
             }
             Err(e) => warn!(error = %e, "slack: could not start tweet research session log"),
         }
-        match build_grounded_tweet(
-            &self.llm,
-            &self.config.state_db_path,
-            self.embed.as_ref(),
-            &operator_brief,
-            Some(self.tools.as_ref()),
-        )
-        .await
-        {
+    }
+
+    fn finish_tweet_reply(
+        &self,
+        topic: &str,
+        operator_brief: &str,
+        tweet_id: &str,
+        built: Result<crate::sources::rag::GroundedDraft, RagError>,
+    ) -> String {
+        match built {
             Ok(mut draft) => {
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief)
+                    && crate::sources::tweet_footer::urls_lack_reliable_source(&draft.link_options)
+                {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
                 draft.subject = topic.trim().to_string();
-                if let Err(e) = self.persist_grounded_draft(&tweet_id, &draft) {
+                if let Err(e) = self.persist_grounded_draft(tweet_id, &draft) {
                     error!(error = %e, "slack tweet store failed");
                     return e;
                 }
@@ -421,12 +458,13 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
                 )
             }
             Err(RagError::NoSources(s)) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief) {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
+                self.mark_tweet_failed(tweet_id);
                 format!(
                     "No corpus hits yet for `{s}`, and the model could not ground a tweet.\n\n\
 Try /tweet_about again.\n\n\
@@ -434,30 +472,37 @@ Tweet `{tweet_id}` marked failed"
                 )
             }
             Err(RagError::NotATweet) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                self.mark_tweet_failed(tweet_id);
                 format!(
                     "Tweet writer failed (essay instead of a tweet).\n\n\
 Tweet `{tweet_id}` marked failed."
                 )
             }
             Err(e) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief)
+                    && crate::slack::handler::rag_error_is_missing_publisher(&e)
+                {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
+                self.mark_tweet_failed(tweet_id);
                 error!(error = %e, "slack grounded tweet failed");
                 format!(
                     "ITCy could not build a grounded tweet ({e}). Tweet `{tweet_id}` marked failed."
                 )
             }
         }
+    }
+
+    fn mark_tweet_failed(&self, tweet_id: &str) {
+        let _ = DraftStore::open(&self.config.state_db_path)
+            .ok()
+            .and_then(|st| {
+                st.mark_status_from(tweet_id, status::BUILDING, status::FAILED)
+                    .ok()
+            });
     }
 
     pub(crate) async fn propose_tweet_reply(

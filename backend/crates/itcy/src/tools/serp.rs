@@ -340,7 +340,11 @@ fn is_blocked_host(lower_url: &str) -> bool {
         "brave.com/",
         "cdn.brave.com",
         "duckduckgo.com",
-        "duck.com/",
+        "start.duckduckgo.com",
+        "spreadprivacy.com",
+        "bing.com",
+        "news.google.com",
+        "duck.com",
         "torproject.org",
         "tb-manual.torproject.org",
     ]
@@ -507,6 +511,19 @@ pub fn publisher_urls_from_tool_result(out: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_spreadprivacy_engine_chrome_from_serp() {
+        let links = extract_serp_links(
+            r#"[{"url":"https://spreadprivacy.com/","title":"DuckDuckGo"},{"url":"https://labs.sogeti.com/the-hidden-cost-of-ai-coding/","title":"Sogeti"}]"#,
+            "",
+        );
+        assert!(
+            !links.iter().any(|l| l.url.contains("spreadprivacy.com")),
+            "spreadprivacy.com must not be a SERP cite: {links:?}"
+        );
+        assert!(links.iter().any(|l| l.url.contains("labs.sogeti.com")));
+    }
 
     #[test]
     fn drops_linkedin_posts_and_company_from_serp() {

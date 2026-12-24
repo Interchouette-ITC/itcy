@@ -84,6 +84,37 @@ pub struct SlackRuntime {
     pub tools: Arc<ItcyTools>,
 }
 
+/// True when LOAD/DRAFT failed because no reachable publisher cite remained.
+#[must_use]
+pub(crate) fn rag_error_is_missing_publisher(e: &RagError) -> bool {
+    match e {
+        RagError::NoSources(_) => true,
+        RagError::Store(s) => {
+            s.contains("reachable publisher") || s.contains("Link:0") || s.contains("Link options")
+        }
+        _ => false,
+    }
+}
+
+/// Drop a `building` stub so a refused `/draft_about` does not leave a row.
+pub(crate) fn discard_building_row(db_path: &std::path::Path, id: &str) {
+    let _ = DraftStore::open(db_path)
+        .ok()
+        .and_then(|st| st.delete(id).ok());
+}
+
+/// Delete the stub and return the Slack no-source refusal.
+pub(crate) fn refuse_invented_source_reply(db_path: &std::path::Path, id: &str) -> String {
+    discard_building_row(db_path, id);
+    crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK.to_string()
+}
+
+/// True when LOAD ran without an operator cite, so a junk SERP hit must not invent one.
+#[must_use]
+pub(crate) fn draft_about_serp_without_cite(cite_url: Option<&str>, brief: &str) -> bool {
+    cite_url.is_none() && crate::sources::tweet_footer::extract_brief_cite(brief).is_none()
+}
+
 impl SlackRuntime {
     fn for_operation(&self) -> Self {
         Self {
@@ -828,6 +859,28 @@ Try `/draft_about` with an explicit topic, or `/propose_draft N` from the digest
 
     async fn draft_reply(&self, topic: &str, instructions: &str, cite_url: Option<&str>) -> String {
         let operator_brief = compose_operator_brief(topic, instructions);
+        if cite_url.is_none()
+            && crate::sources::tweet_footer::draft_about_missing_operator_source(&operator_brief)
+        {
+            return crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK.to_string();
+        }
+        let draft_id = self.alloc_building_draft(topic);
+        self.start_draft_research_session(&operator_brief, &draft_id, topic, instructions)
+            .await;
+        let built = build_grounded_draft_with_cite(
+            &self.llm,
+            &self.config.state_db_path,
+            self.embed.as_ref(),
+            topic,
+            instructions,
+            Some(self.tools.as_ref()),
+            cite_url,
+        )
+        .await;
+        self.finish_draft_reply(topic, cite_url, &operator_brief, &draft_id, built)
+    }
+
+    fn alloc_building_draft(&self, topic: &str) -> String {
         let draft_id = crate::sources::draft_footer::next_draft_id(&self.config.state_db_path)
             .unwrap_or_else(|e| {
                 warn!(error = %e, "slack: draft id allocate failed; using fallback");
@@ -838,9 +891,19 @@ Try `/draft_about` with an explicit topic, or `/propose_draft N` from the digest
         {
             warn!(error = %e, draft_id = %draft_id, "slack: building stub persist failed");
         }
+        draft_id
+    }
+
+    async fn start_draft_research_session(
+        &self,
+        operator_brief: &str,
+        draft_id: &str,
+        topic: &str,
+        instructions: &str,
+    ) {
         match self
             .tools
-            .begin_research_session(&operator_brief, &draft_id)
+            .begin_research_session(operator_brief, draft_id)
             .await
         {
             Ok(dir) => {
@@ -856,20 +919,25 @@ Try `/draft_about` with an explicit topic, or `/propose_draft N` from the digest
             }
             Err(e) => warn!(error = %e, "slack: could not start research session log"),
         }
-        match build_grounded_draft_with_cite(
-            &self.llm,
-            &self.config.state_db_path,
-            self.embed.as_ref(),
-            topic,
-            instructions,
-            Some(self.tools.as_ref()),
-            cite_url,
-        )
-        .await
-        {
+    }
+
+    fn finish_draft_reply(
+        &self,
+        topic: &str,
+        cite_url: Option<&str>,
+        operator_brief: &str,
+        draft_id: &str,
+        built: Result<crate::sources::rag::GroundedDraft, RagError>,
+    ) -> String {
+        match built {
             Ok(mut draft) => {
+                if draft_about_serp_without_cite(cite_url, operator_brief)
+                    && crate::sources::tweet_footer::urls_lack_reliable_source(&draft.link_options)
+                {
+                    return refuse_invented_source_reply(&self.config.state_db_path, draft_id);
+                }
                 draft.subject = topic.trim().to_string();
-                if let Err(e) = self.persist_grounded_draft(&draft_id, &draft) {
+                if let Err(e) = self.persist_grounded_draft(draft_id, &draft) {
                     error!(error = %e, "slack draft store failed");
                     return e;
                 }
@@ -883,10 +951,13 @@ Try `/draft_about` with an explicit topic, or `/propose_draft N` from the digest
                 )
             }
             Err(RagError::NoSources(s)) => {
+                if draft_about_serp_without_cite(cite_url, operator_brief) {
+                    return refuse_invented_source_reply(&self.config.state_db_path, draft_id);
+                }
                 let _ = DraftStore::open(&self.config.state_db_path)
                     .ok()
                     .and_then(|st| {
-                        st.mark_status_from(&draft_id, status::BUILDING, status::FAILED)
+                        st.mark_status_from(draft_id, status::BUILDING, status::FAILED)
                             .ok()
                     });
                 format!(
@@ -896,10 +967,15 @@ Draft `{draft_id}` marked failed"
                 )
             }
             Err(e) => {
+                if draft_about_serp_without_cite(cite_url, operator_brief)
+                    && rag_error_is_missing_publisher(&e)
+                {
+                    return refuse_invented_source_reply(&self.config.state_db_path, draft_id);
+                }
                 let _ = DraftStore::open(&self.config.state_db_path)
                     .ok()
                     .and_then(|st| {
-                        st.mark_status_from(&draft_id, status::BUILDING, status::FAILED)
+                        st.mark_status_from(draft_id, status::BUILDING, status::FAILED)
                             .ok()
                     });
                 error!(error = %e, "slack grounded draft failed");

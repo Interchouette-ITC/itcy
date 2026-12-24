@@ -411,14 +411,20 @@ pub fn strip_bare_x_status_lines(body: &str) -> String {
     out
 }
 
+/// Slack reply when `/draft_about` or `/tweet_about` has no reliable https source.
+pub const NO_SOURCE_FOUND_SLACK: &str = "no source found, add `, cite https://…`";
+
 /// Cite URL from the operator brief.
 ///
 /// A URL in `/tweet_about` / `/draft_about` text **is** the cite; no keyword is required.
 /// When the brief mentions several URLs, the one right after `cite` / `source` / `via` /
 /// `quote` wins (`on https://crates.io/ ... cite https://x.com/...`, TWEET-20261218-000321);
-/// otherwise the first.
+/// otherwise the first. `http://` and leftover Slack `<https://…|…>` markup are ignored.
 #[must_use]
 pub fn extract_brief_cite(brief: &str) -> Option<String> {
+    if brief_has_unusable_operator_url(brief) {
+        return None;
+    }
     let urls: Vec<String> = extract_https_urls(brief)
         .into_iter()
         .filter(|u| is_allowed_tweet_cite(u))
@@ -429,6 +435,41 @@ pub fn extract_brief_cite(brief: &str) -> Option<String> {
         return Some(u.clone());
     }
     urls.into_iter().next()
+}
+
+/// Operator cite if reliable, otherwise the first allowed fallback URL.
+#[must_use]
+pub fn reliable_operator_or_fallback_url(brief: &str, fallback: &[String]) -> Option<String> {
+    extract_brief_cite(brief)
+        .or_else(|| fallback.iter().find(|u| is_allowed_tweet_cite(u)).cloned())
+}
+
+/// True when `/draft_about` or `/tweet_about` must refuse instead of inventing a SERP cite.
+///
+/// Unusable operator URLs (`http://`, leftover Slack markup, junk hosts with no other
+/// allowed https) block fallback. A brief with no URL at all may still use SERP.
+#[must_use]
+pub fn draft_about_missing_operator_source(brief: &str) -> bool {
+    brief_has_unusable_operator_url(brief)
+}
+
+fn brief_has_unusable_operator_url(brief: &str) -> bool {
+    let lower = brief.to_ascii_lowercase();
+    if lower.contains("<https://") || lower.contains("<http://") {
+        return true;
+    }
+    let https = extract_https_urls(brief);
+    let has_allowed_https = https.iter().any(|u| is_allowed_tweet_cite(u));
+    if lower.contains("http://") {
+        return !has_allowed_https;
+    }
+    !https.is_empty() && !has_allowed_https
+}
+
+/// True when none of `urls` is an allowed publisher or X status cite.
+#[must_use]
+pub fn urls_lack_reliable_source(urls: &[String]) -> bool {
+    reliable_operator_or_fallback_url("", urls).is_none()
 }
 
 fn url_marked_as_cite(brief: &str, url: &str) -> bool {
@@ -1041,6 +1082,67 @@ Link: 2
         assert_eq!(options[0], "https://x.com/a/status/9");
         assert!(crate::publish::tweet_text_for_api(&out).contains("x.com/a/status/9"));
         assert!(!crate::publish::tweet_text_for_api(&out).contains("hotpath.rs"));
+    }
+
+    #[test]
+    fn two_urls_cite_keyword_wins_over_bare_https() {
+        let brief = "see https://labs.sogeti.com/other-article and cite https://x.com/jayzhoupro/status/2133413662752948541";
+        assert_eq!(
+            extract_brief_cite(brief).as_deref(),
+            Some("https://x.com/jayzhoupro/status/2133413662752948541"),
+            "cite URL must win when a bare https appears first"
+        );
+        let (s, i) = crate::slack::commands::parse_draft_about_args(brief);
+        let composed = crate::slack::commands::compose_operator_brief(&s, &i);
+        assert_eq!(
+            extract_brief_cite(&composed).as_deref(),
+            Some("https://x.com/jayzhoupro/status/2133413662752948541"),
+            "parsed brief must keep the cite URL, not the earlier bare https: {composed}"
+        );
+    }
+
+    #[test]
+    fn http_cite_is_rejected() {
+        assert_eq!(
+            extract_brief_cite("owl merge, cite http://labs.sogeti.com/hidden-cost"),
+            None,
+            "http:// must not become a cite"
+        );
+        assert!(draft_about_missing_operator_source(
+            "owl merge, cite http://labs.sogeti.com/hidden-cost"
+        ));
+    }
+
+    #[test]
+    fn leftover_slack_markup_is_not_a_cite() {
+        assert_eq!(
+            extract_brief_cite("owl <https://labs.sogeti.com/hidden-cost|sogeti>"),
+            None,
+            "unparsed Slack markup must not be treated as a cite"
+        );
+    }
+
+    #[test]
+    fn fallback_spreadprivacy_is_rejected() {
+        assert_eq!(
+            reliable_operator_or_fallback_url(
+                "rtk-ai CEO, find news",
+                &["https://spreadprivacy.com/".into()]
+            ),
+            None,
+            "DuckDuckGo spreadprivacy.com must not become the draft source"
+        );
+        assert_eq!(
+            reliable_operator_or_fallback_url(
+                "rtk-ai CEO, find news",
+                &[
+                    "https://spreadprivacy.com/".into(),
+                    "https://labs.sogeti.com/hidden-cost".into()
+                ]
+            )
+            .as_deref(),
+            Some("https://labs.sogeti.com/hidden-cost")
+        );
     }
 
     #[test]
