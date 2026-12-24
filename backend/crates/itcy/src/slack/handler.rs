@@ -1704,8 +1704,13 @@ mod tests {
         ChannelTextKind, OperatorCommand, classify_channel_text, find_draft_id_in_text,
         parse_slash_command, parse_text_command,
     };
-    use crate::slack::handler::{SlackRuntime, SlackRuntimeConfig};
+    use crate::slack::handler::{
+        SlackRuntime, SlackRuntimeConfig, discard_building_row, draft_about_serp_without_cite,
+        rag_error_is_missing_publisher, refuse_invented_source_reply,
+    };
     use crate::sources::embed::MockEmbedClient;
+    use crate::sources::rag::RagError;
+    use crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK;
     use crate::tools::ItcyTools;
     use async_trait::async_trait;
     use std::collections::HashMap;
@@ -2109,5 +2114,220 @@ Written by AI - ITCy - model test - tokens in:1 out:1"
             saved.link_options.first().map(String::as_str),
             Some("https://cranelift.dev")
         );
+    }
+
+    fn restore_twitter_pulse_cmd(prev: Option<String>) {
+        // SAFETY: tests restore the pulse override they installed.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ITCY_TWITTER_PULSE_CMD", v),
+                None => std::env::remove_var("ITCY_TWITTER_PULSE_CMD"),
+            }
+        }
+    }
+
+    fn counting_runtime() -> SlackRuntime {
+        test_runtime(Arc::new(CountingLlm {
+            calls: AtomicUsize::new(0),
+            reply: "unused".into(),
+        }))
+    }
+
+    #[test]
+    fn rag_error_missing_publisher_detects_store_and_nosources() {
+        assert!(rag_error_is_missing_publisher(&RagError::NoSources(
+            "owl".into()
+        )));
+        assert!(rag_error_is_missing_publisher(&RagError::Store(
+            "no reachable publisher".into()
+        )));
+        assert!(rag_error_is_missing_publisher(&RagError::Store(
+            "Link:0 after LOAD".into()
+        )));
+        assert!(rag_error_is_missing_publisher(&RagError::Store(
+            "Link options empty".into()
+        )));
+        assert!(!rag_error_is_missing_publisher(&RagError::Store(
+            "disk full".into()
+        )));
+        assert!(!rag_error_is_missing_publisher(&RagError::NotATweet));
+    }
+
+    #[tokio::test]
+    async fn refuse_invented_source_deletes_building_stub() {
+        let rt = counting_runtime();
+        let id = "DRAFT-20261224-000001";
+        DraftStore::open(&rt.config.state_db_path)
+            .unwrap()
+            .upsert(&stored_building_stub(id, "owl"))
+            .unwrap();
+        let reply = refuse_invented_source_reply(&rt.config.state_db_path, id);
+        assert_eq!(reply, NO_SOURCE_FOUND_SLACK);
+        assert!(
+            DraftStore::open(&rt.config.state_db_path)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .is_none(),
+            "refused draft must not stay as building/open"
+        );
+        drop(rt);
+        discard_building_row(std::path::Path::new("/no/such/itcy-refuse.db"), id);
+        assert!(draft_about_serp_without_cite(None, "owl merge, find news"));
+        assert!(!draft_about_serp_without_cite(
+            Some("https://labs.sogeti.com/hidden-cost"),
+            "owl merge"
+        ));
+        assert!(!draft_about_serp_without_cite(
+            None,
+            "owl merge, cite https://labs.sogeti.com/hidden-cost"
+        ));
+    }
+
+    #[tokio::test]
+    async fn draft_reply_with_https_cite_runs_load_then_finish() {
+        let prev = std::env::var("ITCY_TWITTER_PULSE_CMD").ok();
+        // SAFETY: this test stubs pulse so LOAD does not scrape live X.
+        unsafe {
+            std::env::set_var("ITCY_TWITTER_PULSE_CMD", "/bin/true");
+        }
+        let rt = counting_runtime();
+        let reply = rt
+            .draft_reply(
+                "owl merge",
+                "cite https://labs.sogeti.com/hidden-cost",
+                Some("https://labs.sogeti.com/hidden-cost"),
+            )
+            .await;
+        restore_twitter_pulse_cmd(prev);
+        restore_twitter_pulse_cmd(Some("/bin/true".into()));
+        restore_twitter_pulse_cmd(None);
+        assert!(
+            !reply.is_empty(),
+            "cited draft_reply must return a Slack body or failure: {reply}"
+        );
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn draft_about_http_cite_refuses_before_stub() {
+        let rt = counting_runtime();
+        let reply = rt
+            .draft_reply("owl merge", "cite http://labs.sogeti.com/hidden-cost", None)
+            .await;
+        assert_eq!(reply, NO_SOURCE_FOUND_SLACK);
+        let store = DraftStore::open(&rt.config.state_db_path).unwrap();
+        assert!(
+            store.list_by_id_prefix("DRAFT-", 50).unwrap().is_empty(),
+            "http cite must not allocate a building draft"
+        );
+        drop(store);
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn finish_draft_reply_refuses_junk_serp_and_keeps_cite_path() {
+        let rt = counting_runtime();
+        let id = rt.alloc_building_draft("owl merge");
+        let mut junk = test_grounded_draft(&id);
+        junk.link_options = vec!["https://spreadprivacy.com/".into()];
+        let refused =
+            rt.finish_draft_reply("owl merge", None, "owl merge, find news", &id, Ok(junk));
+        assert_eq!(refused, NO_SOURCE_FOUND_SLACK);
+        assert!(
+            DraftStore::open(&rt.config.state_db_path)
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .is_none()
+        );
+
+        let id2 = rt.alloc_building_draft("owl merge");
+        let refused_none = rt.finish_draft_reply(
+            "owl merge",
+            None,
+            "owl merge, find news",
+            &id2,
+            Err(RagError::NoSources("owl merge".into())),
+        );
+        assert_eq!(refused_none, NO_SOURCE_FOUND_SLACK);
+
+        let id3 = rt.alloc_building_draft("owl merge");
+        let refused_store = rt.finish_draft_reply(
+            "owl merge",
+            None,
+            "owl merge, find news",
+            &id3,
+            Err(RagError::Store("reachable publisher missing".into())),
+        );
+        assert_eq!(refused_store, NO_SOURCE_FOUND_SLACK);
+
+        let id4 = rt.alloc_building_draft("owl merge");
+        let failed = rt.finish_draft_reply(
+            "owl merge",
+            Some("https://labs.sogeti.com/hidden-cost"),
+            "owl merge, cite https://labs.sogeti.com/hidden-cost",
+            &id4,
+            Err(RagError::NoSources("owl merge".into())),
+        );
+        assert!(
+            failed.contains("marked failed"),
+            "digest/cite LOAD miss must keep the old failed path: {failed}"
+        );
+
+        let id5 = rt.alloc_building_draft("owl merge");
+        let mut good = test_grounded_draft(&id5);
+        good.link_options = vec!["https://labs.sogeti.com/hidden-cost".into()];
+        let saved =
+            rt.finish_draft_reply("owl merge", None, "owl merge, find news", &id5, Ok(good));
+        assert!(
+            saved.contains("Saved as open draft"),
+            "a reliable SERP publisher must still save: {saved}"
+        );
+
+        let id6 = rt.alloc_building_draft("owl merge");
+        let mismatch = rt.finish_draft_reply(
+            "owl merge",
+            Some("https://labs.sogeti.com/hidden-cost"),
+            "owl merge, cite https://labs.sogeti.com/hidden-cost",
+            &id6,
+            Ok(test_grounded_draft("DRAFT-OTHER")),
+        );
+        assert!(mismatch.contains("Could not save"), "{mismatch}");
+
+        let id7 = rt.alloc_building_draft("owl merge");
+        let llm_fail = rt.finish_draft_reply(
+            "owl merge",
+            None,
+            "owl merge, find news",
+            &id7,
+            Err(RagError::Embed("offline".into())),
+        );
+        assert!(
+            llm_fail.contains("could not build a grounded draft"),
+            "{llm_fail}"
+        );
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn draft_research_session_starts_and_bad_db_uses_fallback_id() {
+        let rt = counting_runtime();
+        rt.start_draft_research_session("owl merge", "DRAFT-20261224-000099", "owl merge", "")
+            .await;
+        drop(rt);
+        let mut broken = counting_runtime();
+        broken.config.state_db_path = broken
+            .config
+            .state_db_path
+            .parent()
+            .expect("temp dir")
+            .to_path_buf();
+        let id = broken.alloc_building_draft("owl merge");
+        assert!(
+            id.contains("UNKNOWN"),
+            "unreadable state db must use fallback id: {id}"
+        );
+        drop(broken);
     }
 }

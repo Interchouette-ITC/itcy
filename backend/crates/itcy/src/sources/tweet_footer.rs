@@ -1123,6 +1123,51 @@ Link: 2
     }
 
     #[test]
+    fn junk_only_https_is_missing_operator_source() {
+        assert!(
+            draft_about_missing_operator_source("rtk-ai CEO https://spreadprivacy.com/"),
+            "junk-only https must refuse rather than SERP-invent a cite"
+        );
+        assert!(
+            draft_about_missing_operator_source("owl <http://labs.sogeti.com/hidden-cost|sogeti>"),
+            "leftover http Slack markup must refuse"
+        );
+        assert!(
+            !draft_about_missing_operator_source(
+                "owl merge, cite http://old.example http:// keep https://labs.sogeti.com/hidden-cost"
+            ),
+            "an allowed https cite must still win when a stray http:// is also present"
+        );
+        assert!(
+            !draft_about_missing_operator_source("rtk-ai CEO, find news"),
+            "a brief with no URL may still use SERP"
+        );
+    }
+
+    #[test]
+    fn urls_lack_reliable_source_rejects_empty_and_junk() {
+        assert!(
+            urls_lack_reliable_source(&[]),
+            "no links means no reliable source"
+        );
+        assert!(urls_lack_reliable_source(&[
+            "https://spreadprivacy.com/".into()
+        ]));
+        assert!(!urls_lack_reliable_source(&[
+            "https://labs.sogeti.com/hidden-cost".into()
+        ]));
+        assert_eq!(
+            reliable_operator_or_fallback_url(
+                "owl merge, cite https://labs.sogeti.com/hidden-cost",
+                &["https://spreadprivacy.com/".into()]
+            )
+            .as_deref(),
+            Some("https://labs.sogeti.com/hidden-cost"),
+            "operator cite must beat a junk fallback"
+        );
+    }
+
+    #[test]
     fn fallback_spreadprivacy_is_rejected() {
         assert_eq!(
             reliable_operator_or_fallback_url(
@@ -1325,7 +1370,7 @@ What should you do next? Read more.";
 
     #[test]
     fn strip_own_handle_keeps_other_handle_then_emoji() {
-        // Regression: `@Cloudflare: 🦉…` — byte 13 sits inside the owl emoji when naively
+        // Regression: `@Cloudflare: 🦉…` : byte 13 sits inside the owl emoji when naively
         // splitting at `Interchouette`.len() (13). Must not panic; must keep the line.
         let raw = "@Cloudflare: 🦉 Obscura is 70MB and stealthy.";
         let out = strip_own_x_handle(raw);

@@ -581,10 +581,9 @@ fn split_draft_about_subject_instructions(text: &str) -> (String, String) {
         let subject = left.trim().to_string();
         let instructions = right.trim().to_string();
         if instructions.contains(',') {
-            warn!(
-                subject = %subject,
-                "draft_about: subject may be truncated at the first comma; use ` | ` or ` -- `"
-            );
+            let truncated =
+                format!("draft_about `{subject}` truncated at comma; use ` | ` or ` -- `");
+            warn!("{truncated}");
         }
         (subject, instructions)
     } else {
@@ -1638,30 +1637,135 @@ Amp commentary here.\n\n\
     }
 
     #[test]
+    fn draft_about_http_url_is_not_reattached_as_cite() {
+        let (s, i) =
+            parse_draft_about_args("owl merge, keep short cite http://labs.sogeti.com/hidden-cost");
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.to_ascii_lowercase()
+                .contains("http://labs.sogeti.com/hidden-cost"),
+            "http URL must stay in the brief so refuse can see it: {i}"
+        );
+        assert!(
+            !i.to_ascii_lowercase().contains("cite https://"),
+            "http must not be rewritten as an https cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_leftover_slack_markup_is_not_a_source() {
+        let (s, i) = parse_draft_about_args(
+            "owl merge <https://labs.sogeti.com/hidden cost|sogeti>, keep short",
+        );
+        assert!(
+            s.contains("<https://"),
+            "whitespace inside Slack markup must stay unparsed: {s}"
+        );
+        assert!(
+            !i.to_ascii_lowercase()
+                .contains("cite https://labs.sogeti.com"),
+            "leftover markup must not become a cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_pipe_split_without_comma() {
+        let (s, i) = parse_draft_about_args("owl merge notes | keep short");
+        assert_eq!(s, "owl merge notes");
+        assert_eq!(i, "keep short");
+    }
+
+    #[test]
+    fn draft_about_cite_colon_and_false_keyword_boundary() {
+        let (s, i) = parse_draft_about_args("owl merge, CITE: https://labs.sogeti.com/hidden-cost");
+        assert_eq!(s, "owl merge");
+        assert_eq!(i, "cite https://labs.sogeti.com/hidden-cost");
+        let (s2, i2) = parse_draft_about_args("excite the reader, keep short");
+        assert_eq!(s2, "excite the reader");
+        assert_eq!(i2, "keep short");
+        let (s3, i3) = parse_draft_about_args("owl merge, cite notes later");
+        assert_eq!(s3, "owl merge");
+        assert_eq!(i3, "cite notes later");
+    }
+
+    #[test]
+    fn draft_about_subject_only_and_junk_bare_https() {
+        let (s, i) = parse_draft_about_args("owl merge notes");
+        assert_eq!(s, "owl merge notes");
+        assert!(i.is_empty(), "{i}");
+        let (s2, i2) = parse_draft_about_args("owl merge, keep short https://spreadprivacy.com/");
+        assert_eq!(s2, "owl merge");
+        assert!(
+            !i2.to_ascii_lowercase()
+                .contains("cite https://spreadprivacy.com"),
+            "junk host must not be promoted to cite: {i2}"
+        );
+    }
+
+    #[test]
+    fn draft_about_warns_when_comma_split_leaves_more_commas() {
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let (s, i) = parse_draft_about_args("owl merge, keep short, mention the labs");
+        assert_eq!(s, "owl merge");
+        assert_eq!(i, "keep short, mention the labs");
+    }
+
+    #[test]
+    fn draft_about_cite_without_url_or_junk_host_is_skipped() {
+        let (s, i) = parse_draft_about_args("owl merge cite, keep short");
+        assert_eq!(s, "owl merge cite");
+        assert_eq!(i, "keep short");
+        let (s2, i2) =
+            parse_draft_about_args("owl merge, cite https://spreadprivacy.com/ keep short");
+        assert_eq!(s2, "owl merge");
+        assert!(
+            i2.contains("cite https://spreadprivacy.com/"),
+            "junk cite must stay in the brief: {i2}"
+        );
+        assert!(
+            !i2.contains("cite https://labs.sogeti.com"),
+            "junk host must not be rewritten as a publisher cite: {i2}"
+        );
+    }
+
+    #[test]
+    fn draft_about_https_token_stops_at_trailing_punct() {
+        let (s, i) =
+            parse_draft_about_args(r#"owl merge, cite "https://labs.sogeti.com/hidden-cost")"#);
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "{i}"
+        );
+        assert!(!i.contains("hidden-cost)"), "{i}");
+    }
+
+    #[test]
     fn rework_use_text_and_replace_parse_unchanged() {
         let use_text = parse_slash_command(
             "/rework",
             "DRAFT-20260728-000001 use text: keep the body, with a comma",
         )
         .unwrap();
-        match use_text {
-            OperatorCommand::Rework { instructions, .. } => {
-                assert!(
-                    instructions.to_ascii_lowercase().contains("use text"),
-                    "{instructions}"
-                );
-                assert!(instructions.contains("keep the body, with a comma"));
-            }
-            other => panic!("{other:?}"),
-        }
+        assert!(
+            matches!(
+                &use_text,
+                OperatorCommand::Rework { draft_id, instructions }
+                    if draft_id == "DRAFT-20260728-000001"
+                        && instructions.to_ascii_lowercase().contains("use text")
+                        && instructions.contains("keep the body, with a comma")
+            ),
+            "rework use text must keep the comma body: {use_text:?}"
+        );
         let replace =
             parse_slash_command("/rework", r#"DRAFT-20260728-000001 replace "A" to "B""#).unwrap();
-        match replace {
-            OperatorCommand::Rework { instructions, .. } => {
-                assert_eq!(instructions, r#"replace "A" to "B""#);
+        assert_eq!(
+            replace,
+            OperatorCommand::Rework {
+                draft_id: "DRAFT-20260728-000001".into(),
+                instructions: r#"replace "A" to "B""#.into(),
             }
-            other => panic!("{other:?}"),
-        }
+        );
     }
 
     #[test]
