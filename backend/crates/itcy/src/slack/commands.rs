@@ -94,7 +94,7 @@ pub enum OperatorCommand {
     Delete {
         ids: Vec<String>,
     },
-    /// Append a person/company to `handles.toml` and hot-reload the registry.
+    /// Append a person/company to `handles.toml` (or correct an existing name) and hot-reload the registry.
     HandleAdd {
         raw: String,
     },
@@ -1204,7 +1204,7 @@ pub const fn help_text() -> &'static str {
      • `/retry_bat <Draft-ID|Tweet-ID|XPOST-ID>` - re-ship after BAT (missed webhook or X/LinkedIn ship failed)\n\
      • `/enrich <url>` - enrich corpus with a personal LinkedIn post (Tor)\n\
      • `/ingest <url>` - ingest public article or LinkedIn Pulse (clearnet)\n\
-     • `/handle_add <name> <@linkedin|url> <@x|url>` - append LinkedIn/X handles (last two must be @ or https; hot reload)\n\
+     • `/handle_add <name> <@linkedin|url> <@x|url>` - append LinkedIn/X handles, or correct an existing name (explicit values replace stored ones; pass a full linkedin.com/in/ URL for personal profiles; last two must be @ or https; hot reload)\n\
      • `/daily_digest` - up to 40 press + 60 Rust + 20 For you + 20 Following + 20 tweet searches + 10 Interchouette (5 draft / 5 tweet) into `#daily-digest`\n\
      • `/propose_draft` - new draft from corpus (resolves a subject from LinkedIn/corpus memory)\n\
      • `/propose_draft <DIGEST-…>, <1|1,3>` or `/propose_draft <N>` - new drafts from that digest's propositions\n\

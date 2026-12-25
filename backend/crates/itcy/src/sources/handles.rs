@@ -247,6 +247,14 @@ pub enum HandleAddOutcome {
     Added(HandleEntry),
     /// Same name or profile URL already in the registry (no duplicate append).
     AlreadyPresent(HandleEntry),
+    /// Same **name** already in the registry and explicit values differed: the
+    /// stored row was corrected in `handles.toml` and memory.
+    Updated {
+        /// Row before the correction.
+        before: HandleEntry,
+        /// Row after the correction.
+        after: HandleEntry,
+    },
 }
 
 impl HandlesIndex {
@@ -348,6 +356,10 @@ fn publisher_name_matches_host(name: &str, host_label: &str) -> bool {
         return false;
     }
     name_key == host_label || name_key.starts_with(host_label) || host_label.starts_with(&name_key)
+}
+
+fn linkedin_url_is_personal(url: &str) -> bool {
+    url.to_ascii_lowercase().contains("/in/")
 }
 
 fn linkedin_slug_from_url(url: &str) -> Option<String> {
@@ -565,7 +577,13 @@ fn sanitize_profile_url(url: &str) -> String {
     let scrubbed = crate::sources::url_hygiene::scrub_https_url(url);
     if let Some(slug) = linkedin_slug_from_url(&scrubbed) {
         let slug = slug.trim_matches('*');
-        return format!("https://www.linkedin.com/company/{slug}/");
+        // Keep personal profiles on `/in/`; only bare `@handles` default to `/company/`.
+        let kind = if linkedin_url_is_personal(&scrubbed) {
+            "in"
+        } else {
+            "company"
+        };
+        return format!("https://www.linkedin.com/{kind}/{slug}/");
     }
     if let Some(slug) = x_slug_from_url(&scrubbed) {
         let slug = slug.trim_matches('*');
@@ -694,6 +712,11 @@ fn toml_escape(s: &str) -> String {
 
 /// Parse, detect duplicate, append file when new, always upsert memory.
 ///
+/// When a row with the **same name** already exists, explicit values that differ
+/// replace the stored ones (in `handles.toml` and memory) so a wrong handle can be
+/// corrected by re-running `/handle_add`. A duplicate matched only by profile URL
+/// (different name) keeps the old behaviour: fill empty fields in memory only.
+///
 /// # Errors
 ///
 /// Parse errors as `String`; file IO as [`HandlesError`] mapped by caller.
@@ -703,6 +726,23 @@ pub fn apply_handle_add(
     raw: &str,
 ) -> Result<HandleAddOutcome, String> {
     let entry = parse_handle_add(raw)?;
+    if let Some(i) = index.name_index(&entry.name) {
+        let before = index.entries[i].clone();
+        let explicit_linkedin_url = supplies_linkedin_url(raw);
+        let after = corrected_entry(&before, &entry, explicit_linkedin_url);
+        if after == before {
+            return Ok(HandleAddOutcome::AlreadyPresent(before));
+        }
+        if let Some(other) = other_row_with_url(&index.entries, i, &after) {
+            return Err(format!(
+                "{:?} already uses this profile URL; not correcting {:?} to avoid two rows sharing one URL",
+                other.name, before.name
+            ));
+        }
+        replace_handle_toml_block(path, &before, &after).map_err(|e| e.to_string())?;
+        index.entries[i] = after.clone();
+        return Ok(HandleAddOutcome::Updated { before, after });
+    }
     if let Some(existing) = index.find_duplicate(&entry).cloned() {
         index.upsert_entry(entry);
         let after = index.find_duplicate(&existing).cloned().unwrap_or(existing);
@@ -713,13 +753,532 @@ pub fn apply_handle_add(
     Ok(HandleAddOutcome::Added(entry))
 }
 
+impl HandlesIndex {
+    /// Index of the row whose name equals `name` (case-insensitive, trimmed).
+    fn name_index(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        self.entries
+            .iter()
+            .position(|e| !name.is_empty() && e.name.trim().eq_ignore_ascii_case(name))
+    }
+}
+
+/// True when the operator typed a `LinkedIn` URL (rather than a bare `@handle`).
+fn supplies_linkedin_url(raw: &str) -> bool {
+    crate::sources::url_hygiene::extract_https_urls(raw)
+        .iter()
+        .any(|u| linkedin_slug_from_url(&crate::sources::url_hygiene::scrub_https_url(u)).is_some())
+}
+
+/// Another row (not index `i`) whose `LinkedIn` or X URL equals one of `after`'s.
+fn other_row_with_url<'a>(
+    entries: &'a [HandleEntry],
+    i: usize,
+    after: &HandleEntry,
+) -> Option<&'a HandleEntry> {
+    let same = |a: &str, b: &str| {
+        !a.is_empty() && !b.is_empty() && normalize_profile_url(a) == normalize_profile_url(b)
+    };
+    entries.iter().enumerate().find_map(|(j, e)| {
+        (j != i && (same(&e.linkedin_url, &after.linkedin_url) || same(&e.x_url, &after.x_url)))
+            .then_some(e)
+    })
+}
+
+/// Apply explicit (non-empty) `LinkedIn` / X values from `src` over `before`.
+///
+/// A bare `@linkedin` (stored as a `/company/` URL) never turns an existing personal
+/// `/in/` profile into a company page with the same slug.
+/// An explicit `linkedin.com/company/` URL is applied even when the slug matches.
+fn corrected_entry(
+    before: &HandleEntry,
+    src: &HandleEntry,
+    explicit_linkedin_url: bool,
+) -> HandleEntry {
+    let mut out = before.clone();
+    if !src.linkedin.is_empty() {
+        out.linkedin.clone_from(&src.linkedin);
+        if !src.linkedin_url.is_empty() {
+            let downgrades_personal = !explicit_linkedin_url
+                && linkedin_url_is_personal(&before.linkedin_url)
+                && !linkedin_url_is_personal(&src.linkedin_url)
+                && linkedin_slug_from_url(&before.linkedin_url)
+                    == linkedin_slug_from_url(&src.linkedin_url);
+            if !downgrades_personal {
+                out.linkedin_url.clone_from(&src.linkedin_url);
+            }
+        }
+    }
+    if !src.x.is_empty() {
+        out.x.clone_from(&src.x);
+        if !src.x_url.is_empty() {
+            out.x_url.clone_from(&src.x_url);
+        }
+    }
+    out
+}
+
+/// One `[[handle]]` table in `handles.toml`, located by the TOML parser.
+struct HandleBlock {
+    /// Line index of the `[[handle]]` header.
+    header: usize,
+    /// Line index just past the block: the next table header of any kind, or EOF.
+    end: usize,
+    name: String,
+    linkedin_url: String,
+    x_url: String,
+}
+
+#[derive(Deserialize)]
+struct SpannedHandlesFile {
+    #[serde(default)]
+    handle: Vec<toml::Spanned<toml::Table>>,
+}
+
+fn table_str(table: &toml::Table, key: &str) -> String {
+    table
+        .get(key)
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Byte offset of the first `[` of a table header on `line`, when the line is one.
+///
+/// Only called for lines that start outside a multi-line string.
+fn table_header_offset(line: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = if trimmed.starts_with("[[") { 2 } else { 1 };
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(b'"') if b == b'\\' => i += 1,
+            Some(q) if b == q => quote = None,
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b']' => break,
+            Some(_) | None => {}
+        }
+        i += 1;
+    }
+    let close = if trimmed.starts_with("[[") { "]]" } else { "]" };
+    let rest = trimmed.get(i..)?.strip_prefix(close)?.trim_start();
+    (rest.is_empty() || rest.starts_with('#')).then(|| line.len() - trimmed.len())
+}
+
+/// Advance the multi-line-string state across one line.
+///
+/// `state` is `None` outside multi-line strings, else the delimiter (`"""` / `'''`).
+fn track_multiline(line: &str, state: &mut Option<&'static str>) {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(delim) = *state {
+            let d = delim.as_bytes()[0];
+            if delim.starts_with('"') && b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == d {
+                let mut run = 0;
+                while i + run < b.len() && b[i + run] == d {
+                    run += 1;
+                }
+                if run >= 3 {
+                    *state = None;
+                }
+                i += run.max(1);
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'#' => return,
+            b'"' | b'\'' => {
+                let q = b[i];
+                if b[i..].starts_with(&[q, q, q]) {
+                    *state = Some(if q == b'"' { r#""""# } else { "'''" });
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                while i < b.len() {
+                    if q == b'"' && b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Locate every `[[handle]]` table: headers come from the TOML parser spans, and
+/// each block ends at the next table header of any kind.
+fn handle_blocks(text: &str, lines: &[&str]) -> Result<Vec<HandleBlock>, HandlesError> {
+    let parsed: SpannedHandlesFile = toml::from_str(text)?;
+    let mut line_starts = Vec::with_capacity(lines.len());
+    let mut off = 0;
+    for l in lines {
+        line_starts.push(off);
+        off += l.len() + 1;
+    }
+    let header_lines: Vec<usize> = parsed
+        .handle
+        .iter()
+        .map(|t| {
+            let start = t.span().start;
+            line_starts.iter().rposition(|&s| s <= start).unwrap_or(0)
+        })
+        .collect();
+    // Lines that open a table header, ignoring `[` lines inside multi-line strings.
+    let mut headers = Vec::new();
+    let mut state = None;
+    for (i, l) in lines.iter().enumerate() {
+        if state.is_none() && table_header_offset(l).is_some() {
+            headers.push(i);
+        }
+        track_multiline(l, &mut state);
+    }
+    Ok(parsed
+        .handle
+        .iter()
+        .zip(header_lines)
+        .map(|(t, header)| HandleBlock {
+            header,
+            end: headers
+                .iter()
+                .copied()
+                .find(|&h| h > header)
+                .unwrap_or(lines.len()),
+            name: table_str(t.get_ref(), "name"),
+            linkedin_url: table_str(t.get_ref(), "linkedin_url"),
+            x_url: table_str(t.get_ref(), "x_url"),
+        })
+        .collect())
+}
+
+/// A `key = value` assignment inside a block; the value may span several lines.
+struct Assignment {
+    key: String,
+    /// Line of the `key =` part.
+    line: usize,
+    /// Last line of the value.
+    end_line: usize,
+    /// Byte offset of the value on `line`.
+    value_start: usize,
+    /// Byte offset just past the value on `end_line`.
+    value_end: usize,
+}
+
+/// Key and `=` of a `key = ...` line: `(key, offset just past '=')`.
+fn toml_line_key_head(line: &str) -> Option<(String, usize)> {
+    let b = line.as_bytes();
+    let mut i = line.len() - line.trim_start().len();
+    if i >= b.len() || b[i] == b'#' {
+        return None;
+    }
+    let key;
+    if b[i] == b'"' || b[i] == b'\'' {
+        let q = b[i];
+        let start = i + 1;
+        let mut j = start;
+        while j < b.len() && b[j] != q {
+            if q == b'"' && b[j] == b'\\' {
+                j += 1;
+            }
+            j += 1;
+        }
+        let raw = line.get(start..j)?;
+        key = if q == b'"' {
+            raw.replace("\\\"", "\"").replace("\\\\", "\\")
+        } else {
+            raw.to_string()
+        };
+        i = j + 1;
+    } else {
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        key = line[start..i].to_string();
+    }
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() || b[i] != b'=' {
+        return None;
+    }
+    i += 1;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    Some((key, i))
+}
+
+/// Find the closing delimiter of a multi-line string opened before (`line`, `from`).
+///
+/// Returns `(line, offset just past the closing delimiter)`.
+fn multiline_close(body: &[String], line: usize, from: usize, delim: u8) -> Option<(usize, usize)> {
+    let mut l = line;
+    let mut i = from;
+    loop {
+        let b = body.get(l)?.as_bytes();
+        while i < b.len() {
+            if delim == b'"' && b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == delim {
+                let mut run = 0;
+                while i + run < b.len() && b[i + run] == delim {
+                    run += 1;
+                }
+                if run >= 3 {
+                    // Up to two extra quotes may belong to the content.
+                    return Some((l, i + run.min(5)));
+                }
+                i += run.max(1);
+                continue;
+            }
+            i += 1;
+        }
+        l += 1;
+        i = 0;
+    }
+}
+
+/// All assignments of a block, skipping lines inside multi-line string values.
+fn block_assignments(body: &[String]) -> Vec<Assignment> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < body.len() {
+        let line = &body[idx];
+        let Some((key, vs)) = toml_line_key_head(line) else {
+            idx += 1;
+            continue;
+        };
+        let bytes = line.as_bytes();
+        let mut item = Assignment {
+            key,
+            line: idx,
+            end_line: idx,
+            value_start: vs,
+            value_end: line.trim_end().len(),
+        };
+        if vs < bytes.len() && (bytes[vs] == b'"' || bytes[vs] == b'\'') {
+            let quote = bytes[vs];
+            if bytes[vs..].starts_with(&[quote, quote, quote]) {
+                if let Some((el, ve)) = multiline_close(body, idx, vs + 3, quote) {
+                    item.end_line = el;
+                    item.value_end = ve;
+                } else {
+                    item.end_line = body.len() - 1;
+                    item.value_end = body[body.len() - 1].len();
+                }
+            } else {
+                let mut pos = vs + 1;
+                while pos < bytes.len() && bytes[pos] != quote {
+                    if quote == b'"' && bytes[pos] == b'\\' {
+                        pos += 1;
+                    }
+                    pos += 1;
+                }
+                item.value_end = (pos + 1).min(bytes.len());
+            }
+        } else {
+            let mut pos = vs;
+            while pos < bytes.len()
+                && bytes[pos] != b'#'
+                && bytes[pos] != b' '
+                && bytes[pos] != b'\t'
+                && bytes[pos] != b'\r'
+            {
+                pos += 1;
+            }
+            item.value_end = pos;
+        }
+        idx = item.end_line + 1;
+        out.push(item);
+    }
+    out
+}
+
+/// Apply the fields of `after` to the lines of one block, changing only the
+/// assignments whose values differ and keeping every other line.
+fn rewrite_block_fields(body: &mut Vec<String>, after: &HandleEntry) {
+    let fields = [
+        ("name", &after.name),
+        ("linkedin", &after.linkedin),
+        ("x", &after.x),
+        ("linkedin_url", &after.linkedin_url),
+        ("x_url", &after.x_url),
+    ];
+    let assignments = block_assignments(body);
+    // Edits are applied bottom-up so earlier line indices stay valid.
+    let mut edits: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut inserts: Vec<String> = Vec::new();
+    for (key, value) in fields {
+        let found = assignments.iter().find(|a| a.key == key);
+        match found {
+            Some(a) => {
+                let current: Option<String> =
+                    toml::from_str::<toml::Table>(&body[a.line..=a.end_line].join("\n"))
+                        .ok()
+                        .and_then(|t| t.get(key).and_then(toml::Value::as_str).map(str::to_string));
+                if current.as_deref().map(str::trim) == Some(value.as_str()) {
+                    continue;
+                }
+                if value.is_empty() {
+                    edits.push((a.line, a.end_line, None));
+                    continue;
+                }
+                let quoted = format!("\"{}\"", toml_escape(value));
+                let line = format!(
+                    "{}{}{}",
+                    &body[a.line][..a.value_start],
+                    quoted,
+                    &body[a.end_line][a.value_end..]
+                );
+                edits.push((a.line, a.end_line, Some(line)));
+            }
+            None if !value.is_empty() => {
+                inserts.push(format!("{key} = \"{}\"", toml_escape(value)));
+            }
+            None => {}
+        }
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (from, to, line) in edits {
+        match line {
+            Some(l) => {
+                body.splice(from..=to, [l]);
+            }
+            None => {
+                body.drain(from..=to);
+            }
+        }
+    }
+    if !inserts.is_empty() {
+        let at = block_assignments(body)
+            .iter()
+            .map(|a| a.end_line + 1)
+            .max()
+            .unwrap_or(0);
+        body.splice(at..at, inserts);
+    }
+}
+
+/// Rewrite the `[[handle]]` block of `before` in `handles.toml` with `after`.
+///
+/// The block is located by its parsed `name` (case-insensitive). Only the key
+/// lines whose values changed are rewritten; comments, unknown keys and every
+/// other line of the block are kept. When no block has that name, the corrected
+/// nothing is written and an error is returned, whether or not another block
+/// carries its profile URL under a different name.
+/// The file is replaced atomically (temp file + rename).
+///
+/// # Errors
+///
+/// Returns [`HandlesError`] on IO or TOML parse failure, or when the block
+/// cannot be located safely.
+pub fn replace_handle_toml_block(
+    path: &Path,
+    before: &HandleEntry,
+    after: &HandleEntry,
+) -> Result<(), HandlesError> {
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let blocks = handle_blocks(&text, &lines)?;
+    let by_name = blocks.iter().position(|b| {
+        !before.name.trim().is_empty() && b.name.eq_ignore_ascii_case(before.name.trim())
+    });
+    let Some(bi) = by_name else {
+        let url_taken = blocks.iter().any(|b| {
+            (!before.linkedin_url.is_empty()
+                && !b.linkedin_url.is_empty()
+                && normalize_profile_url(&b.linkedin_url)
+                    == normalize_profile_url(&before.linkedin_url))
+                || (!before.x_url.is_empty()
+                    && !b.x_url.is_empty()
+                    && normalize_profile_url(&b.x_url) == normalize_profile_url(&before.x_url))
+        });
+        if url_taken {
+            return Err(HandlesError::Io(std::io::Error::other(format!(
+                "handles.toml has a block with the profile URL of {:?} under another name; refusing to overwrite it",
+                before.name
+            ))));
+        }
+        return Err(HandlesError::Io(std::io::Error::other(format!(
+            "handles.toml has no block named {:?}; refusing to append a duplicate row",
+            before.name
+        ))));
+    };
+    let block = &blocks[bi];
+    let start = block.header;
+    // Keep the blank lines that separate this block from the next one.
+    let mut body_end = block.end;
+    while body_end > start + 1 && lines[body_end - 1].trim().is_empty() {
+        body_end -= 1;
+    }
+    let mut body: Vec<String> = lines[start + 1..body_end]
+        .iter()
+        .map(|l| (*l).to_string())
+        .collect();
+    rewrite_block_fields(&mut body, after);
+    let mut out_lines: Vec<String> = lines[..=start].iter().map(|l| (*l).to_string()).collect();
+    out_lines.extend(body);
+    out_lines.extend(lines[body_end..].iter().map(|l| (*l).to_string()));
+    let mut out = out_lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Slack reply lines for a successful `/handle_add`.
 #[must_use]
 pub fn format_handle_add_reply(outcome: &HandleAddOutcome) -> String {
+    if let HandleAddOutcome::Updated { before, after } = outcome {
+        let mut lines = vec!["*Handle updated*".to_string()];
+        lines.extend(handle_entry_lines(after));
+        lines.push("• was:".to_string());
+        lines.extend(
+            handle_entry_lines(before)
+                .into_iter()
+                .map(|l| format!("  {l}")),
+        );
+        return lines.join("\n");
+    }
     let (title, e) = match outcome {
         HandleAddOutcome::Added(e) => ("*Handle added*", e),
         HandleAddOutcome::AlreadyPresent(e) => ("*Handle already present*", e),
+        HandleAddOutcome::Updated { after, .. } => ("*Handle updated*", after),
     };
+    let mut lines = vec![title.to_string()];
+    lines.extend(handle_entry_lines(e));
+    lines.join("\n")
+}
+
+fn handle_entry_lines(e: &HandleEntry) -> Vec<String> {
     let li = if e.linkedin.is_empty() {
         "(none)".to_string()
     } else {
@@ -731,7 +1290,6 @@ pub fn format_handle_add_reply(outcome: &HandleAddOutcome) -> String {
         e.x.clone()
     };
     let mut lines = vec![
-        title.to_string(),
         format!("• name: {}", e.name),
         format!("• linkedin: {li}"),
         format!("• x: {x}"),
@@ -742,7 +1300,7 @@ pub fn format_handle_add_reply(outcome: &HandleAddOutcome) -> String {
     if !e.x_url.is_empty() {
         lines.push(format!("• {}", e.x_url));
     }
-    lines.join("\n")
+    lines
 }
 
 const BRAND: &str = "Interchouette";
@@ -1875,5 +2433,301 @@ https://www.infoworld.com/article/4211958/x.html
             ),
             Some("infoworld".into())
         );
+    }
+    fn seeded_handles(text: &str) -> (tempfile::TempDir, std::path::PathBuf, HandlesIndex) {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("handles.toml");
+        std::fs::write(&path, text).expect("write");
+        let idx = load_handles_from(&path).expect("load");
+        (dir, path, idx)
+    }
+
+    const WRONG_TAYLOR: &str = "# seed\n\n[[handle]]\nname = \"Rust Foundation\"\nlinkedin = \"@rust-foundation\"\nx = \"@rustlang\"\nlinkedin_url = \"https://www.linkedin.com/company/rust-foundation/\"\nx_url = \"https://x.com/rustlang\"\n\n[[handle]]\nname = \"Taylor Otwell\"\nlinkedin = \"@taylorotwell\"\nx = \"@taylorotwell\"\nlinkedin_url = \"https://www.linkedin.com/company/taylorotwell/\"\nx_url = \"https://x.com/taylorotwell\"\n\n[[handle]]\nname = \"QuixiAI\"\nlinkedin = \"@QuixiAI\"\nx = \"@QuixiAI\"\nlinkedin_url = \"https://www.linkedin.com/company/quixiai/\"\nx_url = \"https://x.com/quixiai\"\n";
+
+    #[test]
+    fn handle_add_corrects_existing_name_in_file_and_memory() {
+        let (_dir, path, mut idx) = seeded_handles(WRONG_TAYLOR);
+        let out = apply_handle_add(
+            &mut idx,
+            &path,
+            "Taylor Otwell https://www.linkedin.com/in/taylorotwell/ @taylorotwell",
+        )
+        .expect("update");
+        let HandleAddOutcome::Updated { before, after } = out else {
+            panic!("expected Updated, got {out:?}");
+        };
+        assert_eq!(
+            before.linkedin_url,
+            "https://www.linkedin.com/company/taylorotwell/"
+        );
+        assert_eq!(
+            after.linkedin_url,
+            "https://www.linkedin.com/in/taylorotwell/"
+        );
+        assert_eq!(after.x, "@taylorotwell");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text.matches("[[handle]]").count(), 3, "{text}");
+        assert!(text.contains("linkedin_url = \"https://www.linkedin.com/in/taylorotwell/\""));
+        assert!(!text.contains("linkedin.com/company/taylorotwell"));
+        // Neighbour blocks untouched and order kept.
+        assert!(text.find("Rust Foundation") < text.find("Taylor Otwell"));
+        assert!(text.find("Taylor Otwell") < text.find("QuixiAI"));
+        assert!(text.starts_with("# seed\n"));
+        let reloaded = load_handles_from(&path).expect("reload");
+        assert_eq!(reloaded.len(), idx.len());
+        let hit = idx.find_duplicate(&after).expect("memory updated");
+        assert_eq!(
+            hit.linkedin_url,
+            "https://www.linkedin.com/in/taylorotwell/"
+        );
+        assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn handle_add_same_values_stays_already_present() {
+        let (_dir, path, mut idx) = seeded_handles(WRONG_TAYLOR);
+        let before = std::fs::read_to_string(&path).expect("read");
+        let out = apply_handle_add(&mut idx, &path, "taylor otwell @taylorotwell @taylorotwell")
+            .expect("noop");
+        assert!(
+            matches!(out, HandleAddOutcome::AlreadyPresent(_)),
+            "{out:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), before);
+    }
+
+    #[test]
+    fn handle_add_bare_at_keeps_existing_personal_profile_url() {
+        let seed = "[[handle]]\nname = \"Pieter Wuille\"\nlinkedin = \"@pieterwuille\"\nx = \"@pwuille\"\nlinkedin_url = \"https://www.linkedin.com/in/pieterwuille/\"\nx_url = \"https://x.com/pwuille\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out =
+            apply_handle_add(&mut idx, &path, "Pieter Wuille @pieterwuille @pwuille").expect("run");
+        assert!(
+            matches!(out, HandleAddOutcome::AlreadyPresent(_)),
+            "{out:?}"
+        );
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("https://www.linkedin.com/in/pieterwuille/"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn handle_add_corrects_x_handle_of_existing_name() {
+        let (_dir, path, mut idx) = seeded_handles(WRONG_TAYLOR);
+        let out = apply_handle_add(&mut idx, &path, "QuixiAI @quixiai @quixi_ai").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("x = \"@quixi_ai\""), "{text}");
+        assert!(
+            text.contains("x_url = \"https://x.com/quixi_ai\""),
+            "{text}"
+        );
+        assert_eq!(text.matches("[[handle]]").count(), 3);
+    }
+
+    #[test]
+    fn parse_keeps_personal_linkedin_in_url() {
+        let e = parse_handle_add(
+            "Niko Matsakis https://www.linkedin.com/in/nicholas-matsakis-615614/ @nikomatsakis",
+        )
+        .expect("parse");
+        assert_eq!(
+            e.linkedin_url,
+            "https://www.linkedin.com/in/nicholas-matsakis-615614/"
+        );
+    }
+
+    #[test]
+    fn format_handle_updated_reply_shows_before_and_after() {
+        let before = HandleEntry {
+            name: "Taylor Otwell".into(),
+            linkedin: "@taylorotwell".into(),
+            x: "@taylorotwell".into(),
+            linkedin_url: "https://www.linkedin.com/company/taylorotwell/".into(),
+            x_url: "https://x.com/taylorotwell".into(),
+        };
+        let mut after = before.clone();
+        after.linkedin_url = "https://www.linkedin.com/in/taylorotwell/".into();
+        let reply = format_handle_add_reply(&HandleAddOutcome::Updated { before, after });
+        assert!(reply.starts_with("*Handle updated*"), "{reply}");
+        assert!(reply.contains("• was:"), "{reply}");
+        assert!(reply.contains("company/taylorotwell"), "{reply}");
+    }
+
+    #[test]
+    fn seed_handles_have_corrected_linkedin_profiles() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handles.toml");
+        let text = std::fs::read_to_string(&path).expect("seed handles.toml");
+        for url in [
+            "https://www.linkedin.com/company/laravel/",
+            "https://www.linkedin.com/in/taylorotwell/",
+            "https://www.linkedin.com/company/elastic-co/",
+            "https://www.linkedin.com/in/pieterwuille/",
+            "https://www.linkedin.com/in/matthew-corallo-45a8367a/",
+        ] {
+            assert!(text.contains(url), "missing {url}");
+        }
+    }
+
+    #[test]
+    fn handle_add_explicit_company_url_replaces_personal_url_with_same_slug() {
+        let seed = "[[handle]]\nname = \"Example\"\nlinkedin = \"@example\"\nx = \"@samex\"\nlinkedin_url = \"https://www.linkedin.com/in/example/\"\nx_url = \"https://x.com/samex\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(
+            &mut idx,
+            &path,
+            "Example https://www.linkedin.com/company/example/ @samex",
+        )
+        .expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("linkedin_url = \"https://www.linkedin.com/company/example/\""),
+            "{text}"
+        );
+        // A bare @handle still keeps the personal profile.
+        let (_dir2, path2, mut idx2) = seeded_handles(&text);
+        let out = apply_handle_add(&mut idx2, &path2, "Example @example @samex").expect("run");
+        assert!(matches!(
+            out,
+            HandleAddOutcome::Updated { .. } | HandleAddOutcome::AlreadyPresent(_)
+        ));
+        let text2 = std::fs::read_to_string(&path2).expect("read");
+        assert!(text2.contains("company/example/"), "{text2}");
+    }
+
+    #[test]
+    fn handle_add_finds_row_written_with_literal_strings_and_odd_headers() {
+        let seed = "[[handle]]\nname = 'Example'\nx = \"@oldx\"\n\n[[ handle ]] # Beta\nname = \"Beta\"\nx = \"@beta\"\n\n[[\"handle\"]]\nname = \"Gamma\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(&mut idx, &path, "Example @example @newx").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let reloaded = load_handles_from(&path).expect("reload");
+        assert_eq!(reloaded.len(), 3, "{text}");
+        assert_eq!(reloaded.entries[0].x, "@newx", "{text}");
+        assert_eq!(reloaded.entries[1].name, "Beta", "{text}");
+        assert_eq!(reloaded.entries[2].name, "Gamma", "{text}");
+        assert!(text.contains("[[ handle ]] # Beta"), "{text}");
+    }
+
+    #[test]
+    fn handle_add_header_with_comment_does_not_swallow_next_block() {
+        let seed = "[[handle]]\nname = \"Alpha\"\nx = \"@alpha\"\n\n[[handle]] # Beta\nname = \"Beta\"\nx = \"@beta\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(&mut idx, &path, "Alpha @alpha @zeta").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("name = \"Beta\""), "{text}");
+        assert!(text.contains("x = \"@zeta\""), "{text}");
+        assert_eq!(load_handles_from(&path).expect("reload").len(), 2, "{text}");
+    }
+
+    #[test]
+    fn handle_add_keeps_comments_and_unknown_keys_in_block() {
+        let seed = "[[handle]]\nname = \"Alpha\"\n# keep me\nx = \"@alpha\"\nnote = \"extra\"\n\n# comment before Beta\n[[handle]]\nname = \"Beta\"\nx = \"@beta\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(&mut idx, &path, "Alpha @alpha @zeta").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("# keep me"), "{text}");
+        assert!(text.contains("note = \"extra\""), "{text}");
+        assert!(text.contains("# comment before Beta"), "{text}");
+        assert!(text.contains("x = \"@zeta\""), "{text}");
+        assert!(text.contains("name = \"Alpha\""), "{text}");
+    }
+
+    #[test]
+    fn handle_add_rejects_correction_reusing_another_rows_url() {
+        let seed = "[[handle]]\nname = \"Alpha\"\nx = \"@alpha\"\nx_url = \"https://x.com/alpha\"\n\n[[handle]]\nname = \"Beta\"\nx = \"@beta\"\nx_url = \"https://x.com/beta\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let before = std::fs::read_to_string(&path).expect("read");
+        let err = apply_handle_add(&mut idx, &path, "Alpha @alpha @beta").expect_err("conflict");
+        assert!(err.contains("Beta"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), before);
+        assert_eq!(idx.entries[0].x, "@alpha");
+    }
+
+    #[test]
+    fn replace_block_refuses_url_match_under_another_name() {
+        let seed =
+            "[[handle]]\nname = \"Renamed\"\nx = \"@alpha\"\nx_url = \"https://x.com/alpha\"\n";
+        let (_dir, path, _idx) = seeded_handles(seed);
+        let before = HandleEntry {
+            name: "Alpha".into(),
+            linkedin: String::new(),
+            x: "@alpha".into(),
+            linkedin_url: String::new(),
+            x_url: "https://x.com/alpha".into(),
+        };
+        let mut after = before.clone();
+        after.x = "@zeta".into();
+        after.x_url = "https://x.com/alpha2".into();
+        let err = replace_handle_toml_block(&path, &before, &after).expect_err("refuse");
+        assert!(err.to_string().contains("another name"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), seed);
+    }
+
+    #[test]
+    fn handle_add_rewrites_multiline_string_name_in_place() {
+        for (open, seed_name) in [
+            ("\"\"\"", "name = \"\"\"Example\"\"\""),
+            ("'''", "name = '''Example'''"),
+            ("multi", "name = \"\"\"\\nExample\"\"\""),
+        ] {
+            let seed = format!(
+                "[[handle]]\n{seed_name}\nx = \"@oldx\"\n\n[[handle]]\nname = \"Beta\"\nx = \"@beta\"\n"
+            );
+            let (_dir, path, mut idx) = seeded_handles(&seed);
+            let out = apply_handle_add(&mut idx, &path, "Example @example @newx").expect(open);
+            assert!(
+                matches!(out, HandleAddOutcome::Updated { .. }),
+                "{open}: {out:?}"
+            );
+            let text = std::fs::read_to_string(&path).expect("read");
+            let reloaded =
+                load_handles_from(&path).unwrap_or_else(|e| panic!("{open}: {e}\n{text}"));
+            assert_eq!(reloaded.len(), 2, "{text}");
+            assert_eq!(reloaded.entries[0].name, "Example", "{text}");
+            assert_eq!(reloaded.entries[0].x, "@newx", "{text}");
+            assert_eq!(reloaded.entries[1].name, "Beta", "{text}");
+            assert_eq!(text.matches("name =").count(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn handle_add_ignores_key_like_lines_inside_multiline_unknown_values() {
+        let seed = "[[handle]]\nname = \"Alpha\"\nnote = \"\"\"\nx = \"@inside\"\n\"\"\"\nx = \"@alpha\"\nx_url = \"https://x.com/alpha\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(&mut idx, &path, "Alpha @alpha @zeta").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("x = \"@inside\""), "{text}");
+        let reloaded = load_handles_from(&path).expect("reload");
+        assert_eq!(reloaded.entries[0].x, "@zeta", "{text}");
+        assert!(
+            text.contains("note = \"\"\"\nx = \"@inside\"\n\"\"\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn replace_block_errors_when_named_block_is_missing() {
+        let seed = "[[handle]]\nname = \"Beta\"\nx = \"@beta\"\nx_url = \"https://x.com/beta\"\n";
+        let (_dir, path, _idx) = seeded_handles(seed);
+        let before = HandleEntry {
+            name: "Alpha".into(),
+            linkedin: String::new(),
+            x: "@alpha".into(),
+            linkedin_url: String::new(),
+            x_url: "https://x.com/alpha".into(),
+        };
+        let mut after = before.clone();
+        after.x = "@zeta".into();
+        let err = replace_handle_toml_block(&path, &before, &after).expect_err("missing");
+        assert!(err.to_string().contains("no block named"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), seed);
     }
 }
