@@ -7606,3 +7606,38 @@ linkedin = "@QuixiAI"
 x = "@QuixiAI"
 linkedin_url = "https://www.linkedin.com/company/quixiai/"
 x_url = "https://x.com/quixiai"
+
+[[handle]]
+name = "Laravel"
+linkedin = "@laravel"
+x = "@laravel"
+linkedin_url = "https://www.linkedin.com/company/laravel/"
+x_url = "https://x.com/laravel"
+
+[[handle]]
+name = "Taylor Otwell"
+linkedin = "@taylorotwell"
+x = "@taylorotwell"
+linkedin_url = "https://www.linkedin.com/in/taylorotwell/"
+x_url = "https://x.com/taylorotwell"
+
+[[handle]]
+name = "Elastic Security Labs"
+linkedin = "@elastic-co"
+x = "@elasticseclabs"
+linkedin_url = "https://www.linkedin.com/company/elastic-co/"
+x_url = "https://x.com/elasticseclabs"
+
+[[handle]]
+name = "Pieter Wuille"
+linkedin = "@pieterwuille"
+x = "@pwuille"
+linkedin_url = "https://www.linkedin.com/in/pieterwuille/"
+x_url = "https://x.com/pwuille"
+
+[[handle]]
+name = "Matt Corallo"
+linkedin = "@matthew-corallo-45a8367a"
+x = "@TheBlueMatt"
+linkedin_url = "https://www.linkedin.com/in/matthew-corallo-45a8367a/"
+x_url = "https://x.com/thebluematt"
