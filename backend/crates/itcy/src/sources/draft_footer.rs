@@ -886,14 +886,38 @@ pub fn extract_rework_replaces(instructions: &str) -> Vec<(String, String)> {
             search_from = start + 7;
             continue;
         };
-        let from = strip_wrapping_quotes(&from).trim().to_string();
-        let to = strip_wrapping_quotes(&to).trim().to_string();
-        if from.chars().count() >= 2 && !to.is_empty() && from != to {
+        // Slack sends emoji as shortcodes (`:owl:`); the stored body has the glyph.
+        let from = crate::llm::sanitize::expand_emoji_shortcodes(&from);
+        let to = crate::llm::sanitize::expand_emoji_shortcodes(&to);
+        // An empty replacement (`replace " /" to ""`) deletes `from`.
+        if from.chars().count() >= 2 && from != to {
             out.push((from, to));
         }
         search_from = start + 7;
     }
     out
+}
+
+/// True when the instructions ask for a `replace` but no `replace FROM to TO` pair
+/// could be parsed. Such a rework must fail with an operator error instead of
+/// silently going through the LLM writer.
+#[must_use]
+pub fn rework_replace_is_unparsed(instructions: &str) -> bool {
+    if !extract_rework_replaces(instructions).is_empty() {
+        return false;
+    }
+    let lower = instructions.to_ascii_lowercase();
+    let mut search_from = 0_usize;
+    while let Some(rel) = lower[search_from..].find("replace") {
+        let start = search_from + rel;
+        if keyword_boundary_before(instructions, start)
+            && keyword_boundary_after(instructions, start + "replace".len())
+        {
+            return true;
+        }
+        search_from = start + "replace".len();
+    }
+    false
 }
 
 /// Phrases to delete from prose: `remove …` / `delete …` / `drop …` (hard keyword).
@@ -1392,7 +1416,15 @@ pub fn missing_rework_replace_outcomes(prior: &str, body: &str, instructions: &s
     for (from, to) in extract_rework_replaces(instructions) {
         let still_from = body_contains_rework_phrase(body, &from);
         let had_from = body_contains_rework_phrase(prior, &from);
-        let has_to = body_contains_rework_phrase(body, &to);
+        // Every string contains "", so an empty `to` (deletion) only succeeds once `from` is gone.
+        let has_to = !to.is_empty() && body_contains_rework_phrase(body, &to);
+        if to.is_empty() {
+            // Deletion: done once `from` is gone.
+            if still_from {
+                missing.push(format!("still contains `{from}` (replace with empty)"));
+            }
+            continue;
+        }
         // `to` may embed `from` ("From @x, LayerFS is rewriting") - that is success.
         if has_to {
             continue;
@@ -2716,6 +2748,41 @@ layered filesystem semantics without dragging a full container stack.";
                 .any(|m| m.contains("Eddie Zhang") || m.contains("remove")),
             "{miss:?}"
         );
+    }
+
+    #[test]
+    fn rework_replace_with_empty_target_deletes_phrase() {
+        let reps = extract_rework_replaces(r#"replace " /" to """#);
+        assert_eq!(reps, vec![(" /".to_string(), String::new())]);
+        let body = "Linux is still in progress. \u{1F989} /";
+        let out = apply_rework_keyword_edits(body, r#"replace " /" to """#);
+        assert_eq!(out, "Linux is still in progress. \u{1F989}");
+        assert_eq!(
+            missing_rework_replace_outcomes(body, &out, r#"replace " /" to """#),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            missing_rework_replace_outcomes(body, body, r#"replace " /" to """#),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn rework_replace_expands_shortcodes_in_search_text() {
+        let body = "Linux is still in progress. \u{1F989} /";
+        let instr = r#"replace ":owl: /" to ":owl:""#;
+        let out = apply_rework_keyword_edits(body, instr);
+        assert_eq!(out, "Linux is still in progress. \u{1F989}");
+    }
+
+    #[test]
+    fn rework_unparsed_replace_is_detected() {
+        assert!(rework_replace_is_unparsed(
+            "replace the intro with something punchier"
+        ));
+        assert!(!rework_replace_is_unparsed(r#"replace "AA" to "BB""#));
+        assert!(!rework_replace_is_unparsed(r#"replace " /" to """#));
+        assert!(!rework_replace_is_unparsed("make it shorter"));
     }
 
     #[test]

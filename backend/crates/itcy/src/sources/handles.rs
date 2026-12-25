@@ -822,7 +822,7 @@ pub fn ensure_linkedin_handle_from_pack(body: &str, pack: &str, index: &HandlesI
     if handle.eq_ignore_ascii_case(LINKEDIN_BRAND_HANDLE) {
         return body.to_string();
     }
-    ensure_named_handle_in_body(body, &handle, index, HandleMatch::LinkedIn)
+    ensure_named_handle_in_body(body, &handle, index, HandleMatch::LinkedIn, pack)
 }
 
 /// Put the pack's X `@handle` in the tweet body when the entity name is already present.
@@ -840,7 +840,7 @@ pub fn ensure_x_handle_from_pack(body: &str, pack: &str, index: &HandlesIndex) -
     )) {
         return body.to_string();
     }
-    ensure_named_handle_in_body(body, &handle, index, HandleMatch::X)
+    ensure_named_handle_in_body(body, &handle, index, HandleMatch::X, pack)
 }
 
 #[derive(Clone, Copy)]
@@ -854,6 +854,7 @@ fn ensure_named_handle_in_body(
     handle: &str,
     index: &HandlesIndex,
     kind: HandleMatch,
+    pack: &str,
 ) -> String {
     if body
         .to_ascii_lowercase()
@@ -866,9 +867,13 @@ fn ensure_named_handle_in_body(
         HandleMatch::X => e.x.eq_ignore_ascii_case(handle),
     });
     if let Some(entry) = entry {
-        for label in name_labels_for_body_match(&entry.name) {
-            if let Some((start, end)) = find_phrase_outside_url(body, &label) {
-                return replace_range(body, start, end, handle);
+        // Press publishers are cited by name + URL; never turn "InfoQ covered it"
+        // into "@infoq covered it" (DRAFT-20261225-000411).
+        if !entry_is_cited_publisher(entry, pack, body) {
+            for label in name_labels_for_body_match(&entry.name) {
+                if let Some((start, end)) = find_phrase_outside_url(body, &label) {
+                    return replace_range(body, start, end, handle);
+                }
             }
         }
     }
@@ -887,6 +892,17 @@ fn ensure_named_handle_in_body(
         }
         HandleMatch::X => body.to_string(),
     }
+}
+
+/// True when `entry` is the press outlet that published a cited article: its name
+/// matches the host of an article URL in the `ResearchPack` or the body.
+fn entry_is_cited_publisher(entry: &HandleEntry, pack: &str, body: &str) -> bool {
+    [pack, body].iter().any(|text| {
+        crate::sources::url_hygiene::extract_https_urls(text)
+            .iter()
+            .filter_map(|u| publisher_host_label(u))
+            .any(|host| publisher_name_matches_host(&entry.name, &host))
+    })
 }
 
 fn name_labels_for_body_match(name: &str) -> Vec<String> {
@@ -1448,6 +1464,24 @@ mod tests {
                 x_url: "https://x.com/InfoWorld".into(),
             }],
         }
+    }
+
+    #[test]
+    fn cited_publisher_name_is_not_replaced_by_handle() {
+        let idx = infoworld_index();
+        let pack = "subject: Opus
+handles: linkedin=@infoworld x=@InfoWorld
+sources:
+https://www.infoworld.com/article/4211958/x.html
+";
+        let body = "Anthropic shipped Opus. InfoWorld covered it on December 23.";
+        let out = ensure_linkedin_handle_from_pack(body, pack, &idx);
+        assert_eq!(out, body, "cited publisher must stay a name: {out}");
+        let out_x = ensure_x_handle_from_pack(body, pack, &idx);
+        assert_eq!(
+            out_x, body,
+            "cited publisher must stay a name on X: {out_x}"
+        );
     }
 
     #[test]

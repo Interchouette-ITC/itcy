@@ -79,6 +79,16 @@ pub struct ReworkedDraft {
     pub research_pack: String,
 }
 
+/// Operator error when a `replace` instruction could not be parsed (no LLM fallback).
+fn reject_unparsed_rework_replace(instructions: &str) -> Result<(), ReworkError> {
+    if crate::sources::draft_footer::rework_replace_is_unparsed(instructions) {
+        return Err(ReworkError::Operator(
+            "could not parse the replace instruction; use: replace <old text> to <new text> (empty quotes delete)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Rewrite `stored` body using instructions + stored `ResearchPack` (draft route).
 ///
 /// When the operator asks to search/browse (e.g. x402), tools may run like `/draft_about`.
@@ -135,6 +145,7 @@ async fn rework_draft_instruction(
     current_url: Option<String>,
 ) -> Result<ReworkedDraft, ReworkError> {
     let prior = crate::sources::draft_footer::draft_prose_for_rework(&stored.body);
+    reject_unparsed_rework_replace(instructions)?;
     // Hard keywords like cite/quote: replace / is-handle must land in code.
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
@@ -317,7 +328,8 @@ async fn rework_stored_draft_llm(
     .await;
     body = strip_leading_draft_id(&body);
     body = crate::sources::handles::ensure_linkedin_brand_mention(&body);
-    body = crate::sources::handles::ensure_linkedin_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     // Operator `replace` / `is handle` win over pack handle inject.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, instructions);
     let body = compose_draft_message(&body, &stored.draft_id, &link_options);
@@ -469,7 +481,8 @@ async fn apply_draft_replacement(
         .await;
     body = strip_leading_draft_id(&body);
     body = crate::sources::handles::ensure_linkedin_brand_mention(&body);
-    body = crate::sources::handles::ensure_linkedin_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, keyword_instructions);
     let body = compose_draft_message(&body, &stored.draft_id, &link_options);
     // Keyword / paste replace is not a new model call: keep the writer's disclosure.
@@ -817,6 +830,7 @@ async fn rework_tweet_instruction(
     farce: bool,
 ) -> Result<ReworkedDraft, ReworkError> {
     let prior = crate::publish::tweet_text_for_api(&stored.body);
+    reject_unparsed_rework_replace(instructions)?;
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
         let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
@@ -944,7 +958,8 @@ fn apply_tweet_replacement(
     if farce {
         body = ensure_farce_mentions(&body);
     }
-    body = crate::sources::handles::ensure_x_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     // Operator `replace` / `is handle` win over pack handle inject (e.g. Wasmer ← @wasmerio).
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, keyword_instructions);
     let pack_urls = stored.sources.clone();
@@ -1058,7 +1073,8 @@ async fn rework_stored_tweet_llm(
     if farce {
         body = ensure_farce_mentions(&body);
     }
-    body = crate::sources::handles::ensure_x_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, instructions);
     let pack_urls = stored.sources.clone();
     let (body, link_options) =
