@@ -79,6 +79,16 @@ pub struct ReworkedDraft {
     pub research_pack: String,
 }
 
+/// Operator error when a `replace` instruction could not be parsed (no LLM fallback).
+fn reject_unparsed_rework_replace(instructions: &str) -> Result<(), ReworkError> {
+    if crate::sources::draft_footer::rework_replace_is_unparsed(instructions) {
+        return Err(ReworkError::Operator(
+            "could not parse the replace instruction; use: replace <old text> to <new text> (empty quotes delete)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Rewrite `stored` body using instructions + stored `ResearchPack` (draft route).
 ///
 /// When the operator asks to search/browse (e.g. x402), tools may run like `/draft_about`.
@@ -135,6 +145,7 @@ async fn rework_draft_instruction(
     current_url: Option<String>,
 ) -> Result<ReworkedDraft, ReworkError> {
     let prior = crate::sources::draft_footer::draft_prose_for_rework(&stored.body);
+    reject_unparsed_rework_replace(instructions)?;
     // Hard keywords like cite/quote: replace / is-handle must land in code.
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
@@ -819,6 +830,7 @@ async fn rework_tweet_instruction(
     farce: bool,
 ) -> Result<ReworkedDraft, ReworkError> {
     let prior = crate::publish::tweet_text_for_api(&stored.body);
+    reject_unparsed_rework_replace(instructions)?;
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
         let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
