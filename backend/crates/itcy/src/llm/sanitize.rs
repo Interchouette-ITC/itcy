@@ -437,6 +437,8 @@ fn slack_alias_to_gemoji(name: &str) -> Option<&'static str> {
         "thumbsup" => "+1",
         "thumbsdown" => "-1",
         "simple_smile" => "slightly_smiling_face",
+        // Slack names the robot `:robot_face:`; gemoji only knows `:robot:`.
+        "robot_face" => "robot",
         _ => return None,
     })
 }
@@ -549,6 +551,14 @@ Written by AI - ITCy - model ollama/qwen3:8b - tokens in:1 out:1";
         let s = sanitize_itcy_text("Hello :owl:");
         assert!(s.contains('🦉'));
         assert!(!s.contains(":owl:"));
+    }
+
+    #[test]
+    fn sanitize_expands_slack_robot_face_shortcode() {
+        // Slack sends 🤖 as :robot_face:; gemoji only knows :robot:. Unknown shortcodes are
+        // dropped, so operator pastes lost their robot emoji.
+        let s = sanitize_itcy_text("Ships soon. :crab: :robot_face:");
+        assert_eq!(s, "Ships soon. 🦀 🤖");
     }
 
     #[test]

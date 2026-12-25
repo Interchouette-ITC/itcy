@@ -290,14 +290,49 @@ fn strip_inline_markdown_links(line: &str) -> String {
 }
 
 /// Drop bare `https://…` tokens from a commentary line (keeps surrounding prose).
+///
+/// Removes the raw token as written. `extract_https_urls` returns scrubbed URLs
+/// (trailing `/`, query and fragment dropped), so replacing those left the
+/// dropped tail behind: a pasted URL ending in `/` glued after an emoji became
+/// `🦉 /` (DRAFT-20261225-000411 / 000412).
 fn strip_bare_https_tokens(line: &str) -> String {
-    let urls = crate::sources::url_hygiene::extract_https_urls(line);
-    if urls.is_empty() {
+    if !line.contains("https://") {
         return line.to_string();
     }
-    let mut out = line.to_string();
-    for u in urls {
-        out = out.replace(&u, "");
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let mut removed = false;
+    while let Some(i) = rest.find("https://") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '|' | ')' | ']' | '<' | '`' | '"' | '\'' | '*')
+            })
+            .unwrap_or(tail.len());
+        let candidate = &tail[..end];
+        let scrubbed = crate::sources::url_hygiene::scrub_https_url(candidate);
+        let is_url = scrubbed.starts_with("https://")
+            && crate::sources::url_hygiene::publisher_host(&scrubbed).is_some();
+        if is_url {
+            removed = true;
+            // Sentence punctuation after the URL is prose; a trailing / is part of the URL.
+            let core = candidate.trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    '.' | ',' | ';' | ')' | ']' | '>' | '`' | '"' | '\'' | '*'
+                )
+            });
+            out.push_str(&candidate[core.len()..]);
+            rest = &tail[end..];
+        } else {
+            out.push_str("https://");
+            rest = &tail["https://".len()..];
+        }
+    }
+    out.push_str(rest);
+    if !removed {
+        return line.to_string();
     }
     while out.contains("  ") {
         out = out.replace("  ", " ");
@@ -594,5 +629,40 @@ https://huggingface.co/Fortytwo-Network/Strand-Rust-Coder-14B-v1-GGUF
         assert_eq!(https.len(), 2);
         assert_eq!(https[0], "https://github.com/Interchouette-ITC/evaluator");
         assert_eq!(https[1], "https://x.com/a/status/1");
+    }
+
+    #[test]
+    fn inline_cite_url_with_trailing_slash_leaves_no_stray_slash() {
+        // DRAFT-20261225-000411: rework use-text paste whose Slack link was
+        // flattened onto the emoji line by the arg splitter.
+        let cite = "https://www.infoq.com/news/2026/12/exact-cross-platform-apps";
+        let body = "Linux is still in progress. \u{1F989} https://www.infoq.com/news/2026/12/exact-cross-platform-apps/";
+        let out = set_single_in_post_url(body, cite);
+        assert!(
+            out.starts_with("Linux is still in progress. \u{1F989}\n"),
+            "trailing slash of the pasted URL must not survive: {out:?}"
+        );
+        assert_eq!(out.matches(cite).count(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn inline_cite_url_with_query_is_removed_whole() {
+        let cite = "https://example.com/story";
+        let out = set_single_in_post_url(
+            "Read more \u{1F980} https://example.com/story/?utm_source=slack",
+            cite,
+        );
+        assert!(out.starts_with("Read more \u{1F980}\n"), "{out:?}");
+        assert!(!out.contains("utm_source"), "{out:?}");
+    }
+
+    #[test]
+    fn inline_cite_url_keeps_sentence_period() {
+        let cite = "https://example.com/story";
+        let out = set_single_in_post_url("See https://example.com/story. Next point.", cite);
+        assert!(
+            out.contains("See. Next point.") || out.contains("See . Next point."),
+            "{out:?}"
+        );
     }
 }
