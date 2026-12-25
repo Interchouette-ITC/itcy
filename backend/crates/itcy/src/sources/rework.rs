@@ -317,7 +317,8 @@ async fn rework_stored_draft_llm(
     .await;
     body = strip_leading_draft_id(&body);
     body = crate::sources::handles::ensure_linkedin_brand_mention(&body);
-    body = crate::sources::handles::ensure_linkedin_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     // Operator `replace` / `is handle` win over pack handle inject.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, instructions);
     let body = compose_draft_message(&body, &stored.draft_id, &link_options);
@@ -469,7 +470,8 @@ async fn apply_draft_replacement(
         .await;
     body = strip_leading_draft_id(&body);
     body = crate::sources::handles::ensure_linkedin_brand_mention(&body);
-    body = crate::sources::handles::ensure_linkedin_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, keyword_instructions);
     let body = compose_draft_message(&body, &stored.draft_id, &link_options);
     // Keyword / paste replace is not a new model call: keep the writer's disclosure.
@@ -944,7 +946,8 @@ fn apply_tweet_replacement(
     if farce {
         body = ensure_farce_mentions(&body);
     }
-    body = crate::sources::handles::ensure_x_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     // Operator `replace` / `is handle` win over pack handle inject (e.g. Wasmer ← @wasmerio).
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, keyword_instructions);
     let pack_urls = stored.sources.clone();
@@ -1058,7 +1061,8 @@ async fn rework_stored_tweet_llm(
     if farce {
         body = ensure_farce_mentions(&body);
     }
-    body = crate::sources::handles::ensure_x_handle_from_pack(&body, &pack, handles);
+    // No pack handle inject on /rework: an operator who removed a handle (use text or
+    // replace) must not see it re-applied. Explicit `add @handle` edits still run below.
     body = crate::sources::draft_footer::apply_rework_keyword_edits(&body, instructions);
     let pack_urls = stored.sources.clone();
     let (body, link_options) =
