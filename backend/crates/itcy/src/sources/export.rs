@@ -868,8 +868,7 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
     let mut current = String::new();
     for word in trimmed.split_whitespace() {
         if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > max_chars {
-            out.push(current);
-            current = String::new();
+            out.push(std::mem::take(&mut current));
         }
         if !current.is_empty() {
             current.push(' ');

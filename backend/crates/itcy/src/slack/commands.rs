@@ -4,6 +4,7 @@
 //! Operator slash commands + legacy text help.
 
 use crate::memory::StoredMessage;
+use tracing::warn;
 
 /// Parsed operator command (slash or exact text `help`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -531,15 +532,152 @@ pub fn looks_like_bot_draft_paste(text: &str) -> bool {
         || t.contains("Tweet ID:")
 }
 
-/// Split `/draft_about` args: `subject, instructions` (first comma).
+/// Split `/draft_about` args: cite clause first, then ` | ` / ` -- `, then first comma.
+///
+/// Slack `<https://…|label>` markup is unwrapped. A `cite https://…` clause (any position,
+/// any case) is removed before the subject split and reattached as `cite <url>` so LOAD
+/// still sees the operator URL. With no `cite`, the first allowed bare `https://` is used.
+/// `http://` and leftover Slack markup are not treated as a source. `--release` stays in
+/// the subject because only ` -- ` (spaces on both sides) is a separator.
 #[must_use]
 pub fn parse_draft_about_args(text: &str) -> (String, String) {
+    let unwrapped = unwrap_slack_links(text.trim());
+    let leftover_markup = has_leftover_slack_url_markup(&unwrapped);
+    let (stripped, source) = if leftover_markup {
+        (unwrapped, None)
+    } else {
+        strip_cite_or_bare_https(&unwrapped)
+    };
+    let (subject, mut instructions) = split_draft_about_subject_instructions(&stripped);
+    if let Some(url) = source {
+        instructions = attach_cite_instruction(&instructions, &url);
+    }
+    (subject, instructions)
+}
+
+fn has_leftover_slack_url_markup(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("<https://") || lower.contains("<http://")
+}
+
+fn attach_cite_instruction(instructions: &str, url: &str) -> String {
+    let i = instructions.trim();
+    if i.is_empty() {
+        format!("cite {url}")
+    } else {
+        format!("{i}, cite {url}")
+    }
+}
+
+fn split_draft_about_subject_instructions(text: &str) -> (String, String) {
     let t = text.trim();
+    if let Some((left, right)) = t.split_once(" | ") {
+        return (left.trim().to_string(), right.trim().to_string());
+    }
+    if let Some((left, right)) = t.split_once(" -- ") {
+        return (left.trim().to_string(), right.trim().to_string());
+    }
     if let Some((left, right)) = t.split_once(',') {
-        (left.trim().to_string(), right.trim().to_string())
+        let subject = left.trim().to_string();
+        let instructions = right.trim().to_string();
+        if instructions.contains(',') {
+            let truncated =
+                format!("draft_about `{subject}` truncated at comma; use ` | ` or ` -- `");
+            warn!("{truncated}");
+        }
+        (subject, instructions)
     } else {
         (t.to_string(), String::new())
     }
+}
+
+fn strip_cite_or_bare_https(text: &str) -> (String, Option<String>) {
+    if let Some((start, end, url)) = find_cite_https_clause(text) {
+        let mut stripped = String::new();
+        stripped.push_str(text[..start].trim_end());
+        let rest = text[end..].trim_start();
+        if !stripped.is_empty() && !rest.is_empty() {
+            stripped.push(' ');
+        }
+        stripped.push_str(rest);
+        return (collapse_ws(&stripped), Some(url));
+    }
+    if text.to_ascii_lowercase().contains("http://") {
+        return (text.trim().to_string(), None);
+    }
+    if let Some(url) = first_allowed_https(text) {
+        return (text.trim().to_string(), Some(url));
+    }
+    (text.trim().to_string(), None)
+}
+
+fn find_cite_https_clause(text: &str) -> Option<(usize, usize, String)> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("cite") {
+        let at = from + rel;
+        if !cite_keyword_boundary(text, at) {
+            from = at + 4;
+            continue;
+        }
+        let after_kw = at + 4;
+        let rest = &text[after_kw..];
+        let trimmed =
+            rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '='));
+        if trimmed.len() == rest.len() && !rest.starts_with("https://") {
+            from = at + 4;
+            continue;
+        }
+        if !trimmed.to_ascii_lowercase().starts_with("https://") {
+            from = at + 4;
+            continue;
+        }
+        let skipped = rest.len() - trimmed.len();
+        let url_at = after_kw + skipped;
+        let Some(url) = first_allowed_https(trimmed) else {
+            from = at + 4;
+            continue;
+        };
+        let raw_end = https_token_end(&text[url_at..]);
+        let clause_start = cite_clause_start(text, at);
+        return Some((clause_start, url_at + raw_end, url));
+    }
+    None
+}
+
+fn cite_keyword_boundary(text: &str, at: usize) -> bool {
+    let before_ok = text[..at]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric());
+    let after_ok = text[at + 4..]
+        .chars()
+        .next()
+        .is_none_or(|c| !c.is_alphanumeric());
+    before_ok && after_ok
+}
+
+fn cite_clause_start(text: &str, cite_at: usize) -> usize {
+    let before = text[..cite_at].trim_end();
+    before.strip_suffix(',').map_or(cite_at, str::len)
+}
+
+fn https_token_end(from_https: &str) -> usize {
+    from_https
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '|' | ')' | ']' | '<' | '`' | '"' | '\'' | '*')
+        })
+        .unwrap_or(from_https.len())
+}
+
+fn first_allowed_https(text: &str) -> Option<String> {
+    crate::sources::url_hygiene::extract_https_urls(text)
+        .into_iter()
+        .find(|u| crate::sources::url_hygiene::is_allowed_tweet_cite(u))
+}
+
+fn collapse_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Full operator brief for LOAD/DRAFT (subject + optional instructions).
@@ -1044,7 +1182,7 @@ pub const fn help_text() -> &'static str {
      • `help` / `commands` - this list\n\
      • `status_itcy` - process / routes / health snapshot\n\
      *Slash workflows:*\n\
-     • `/draft_about <subject>, <instructions>` - draft; `cite https://…` locks the in-post URL; `quote …` must appear in the body\n\
+     • `/draft_about <subject>, <instructions>` - draft; ` | ` or ` -- ` also split subject; `cite https://…` locks the in-post URL; `quote …` must appear in the body\n\
      • `/draft_about_itc` or `/draft_about_itc <subject>, <instructions>` - LinkedIn draft about Interchouette / our projects\n\
      • `/draft_about_itcy` or `/draft_about_itcy <instructions>` - LinkedIn self-introduction post as ITCy (first-person, stack disclosure)\n\
      • `/rework <Draft-ID|Tweet-ID|Reply-ID>` - redo (refresh) from subject\n\
@@ -1062,7 +1200,7 @@ pub const fn help_text() -> &'static str {
      • `/daily_digest` - up to 40 press + 60 Rust + 20 For you + 20 Following + 20 tweet searches + 10 Interchouette (5 draft / 5 tweet) into `#daily-digest`\n\
      • `/propose_draft` - new draft from corpus (resolves a subject from LinkedIn/corpus memory)\n\
      • `/propose_draft <DIGEST-…>, <1|1,3>` or `/propose_draft <N>` - new drafts from that digest's propositions\n\
-     • `/tweet_about <subject>, <instructions>` - tweet; `cite https://…` locks the link; `quote …` must appear in the body\n\
+     • `/tweet_about <subject>, <instructions>` - tweet; ` | ` or ` -- ` also split subject; `cite https://…` locks the link; `quote …` must appear in the body\n\
      • `/tweet_farce` or `/tweet_farce <theme hint>` - dad-joke / IT wordplay tagging @grok @cursor_ai @elonmusk (no cite)\n\
      • `/draft_tweet_about_itc` or `/draft_tweet_about_itc <subject>, <instructions>` - X tweet about Interchouette / our projects\n\
      • `/tweet_about_itcy` or `/tweet_about_itcy <instructions>` - X self-introduction tweet as ITCy (first-person, stack disclosure)\n\
@@ -1429,6 +1567,205 @@ Amp commentary here.\n\n\
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn draft_about_strips_cite_before_comma_split() {
+        let (s, i) = parse_draft_about_args(
+            "Rust, the language | keep short, cite https://labs.sogeti.com/hidden-cost",
+        );
+        assert_eq!(
+            s, "Rust, the language",
+            "pipe keeps the comma inside the subject"
+        );
+        assert!(
+            i.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "cite must survive the split: {i}"
+        );
+        let (s2, i2) = parse_draft_about_args(
+            "owl merge notes, keep short, cite https://labs.sogeti.com/hidden-cost",
+        );
+        assert_eq!(s2, "owl merge notes");
+        assert!(
+            i2.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "cite clause must be removed before the comma split: {i2}"
+        );
+        assert!(
+            !s2.to_ascii_lowercase().contains("cite"),
+            "cite must not leak into the subject: {s2}"
+        );
+    }
+
+    #[test]
+    fn draft_about_cite_in_the_middle() {
+        let (s, i) =
+            parse_draft_about_args("owl merge CITE https://labs.sogeti.com/hidden-cost keep short");
+        assert_eq!(s, "owl merge keep short");
+        assert_eq!(i, "cite https://labs.sogeti.com/hidden-cost");
+    }
+
+    #[test]
+    fn draft_about_bare_https_without_cite_keyword() {
+        let (s, i) =
+            parse_draft_about_args("owl merge, keep short https://labs.sogeti.com/hidden-cost");
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "bare https must become the cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_release_flag_stays_in_subject() {
+        let (s, i) = parse_draft_about_args("cargo build --release notes, keep it short");
+        assert_eq!(s, "cargo build --release notes");
+        assert_eq!(i, "keep it short");
+        let (s2, i2) = parse_draft_about_args("tokio --features full -- comment on runtime");
+        assert_eq!(s2, "tokio --features full");
+        assert_eq!(i2, "comment on runtime");
+    }
+
+    #[test]
+    fn draft_about_unwraps_slack_cite_markup() {
+        let (s, i) =
+            parse_draft_about_args("owl merge, cite <https://labs.sogeti.com/hidden-cost|sogeti>");
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "Slack markup must unwrap to a bare cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_http_url_is_not_reattached_as_cite() {
+        let (s, i) =
+            parse_draft_about_args("owl merge, keep short cite http://labs.sogeti.com/hidden-cost");
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.to_ascii_lowercase()
+                .contains("http://labs.sogeti.com/hidden-cost"),
+            "http URL must stay in the brief so refuse can see it: {i}"
+        );
+        assert!(
+            !i.to_ascii_lowercase().contains("cite https://"),
+            "http must not be rewritten as an https cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_leftover_slack_markup_is_not_a_source() {
+        let (s, i) = parse_draft_about_args(
+            "owl merge <https://labs.sogeti.com/hidden cost|sogeti>, keep short",
+        );
+        assert!(
+            s.contains("<https://"),
+            "whitespace inside Slack markup must stay unparsed: {s}"
+        );
+        assert!(
+            !i.to_ascii_lowercase()
+                .contains("cite https://labs.sogeti.com"),
+            "leftover markup must not become a cite: {i}"
+        );
+    }
+
+    #[test]
+    fn draft_about_pipe_split_without_comma() {
+        let (s, i) = parse_draft_about_args("owl merge notes | keep short");
+        assert_eq!(s, "owl merge notes");
+        assert_eq!(i, "keep short");
+    }
+
+    #[test]
+    fn draft_about_cite_colon_and_false_keyword_boundary() {
+        let (s, i) = parse_draft_about_args("owl merge, CITE: https://labs.sogeti.com/hidden-cost");
+        assert_eq!(s, "owl merge");
+        assert_eq!(i, "cite https://labs.sogeti.com/hidden-cost");
+        let (s2, i2) = parse_draft_about_args("excite the reader, keep short");
+        assert_eq!(s2, "excite the reader");
+        assert_eq!(i2, "keep short");
+        let (s3, i3) = parse_draft_about_args("owl merge, cite notes later");
+        assert_eq!(s3, "owl merge");
+        assert_eq!(i3, "cite notes later");
+    }
+
+    #[test]
+    fn draft_about_subject_only_and_junk_bare_https() {
+        let (s, i) = parse_draft_about_args("owl merge notes");
+        assert_eq!(s, "owl merge notes");
+        assert!(i.is_empty(), "{i}");
+        let (s2, i2) = parse_draft_about_args("owl merge, keep short https://spreadprivacy.com/");
+        assert_eq!(s2, "owl merge");
+        assert!(
+            !i2.to_ascii_lowercase()
+                .contains("cite https://spreadprivacy.com"),
+            "junk host must not be promoted to cite: {i2}"
+        );
+    }
+
+    #[test]
+    fn draft_about_warns_when_comma_split_leaves_more_commas() {
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let (s, i) = parse_draft_about_args("owl merge, keep short, mention the labs");
+        assert_eq!(s, "owl merge");
+        assert_eq!(i, "keep short, mention the labs");
+    }
+
+    #[test]
+    fn draft_about_cite_without_url_or_junk_host_is_skipped() {
+        let (s, i) = parse_draft_about_args("owl merge cite, keep short");
+        assert_eq!(s, "owl merge cite");
+        assert_eq!(i, "keep short");
+        let (s2, i2) =
+            parse_draft_about_args("owl merge, cite https://spreadprivacy.com/ keep short");
+        assert_eq!(s2, "owl merge");
+        assert!(
+            i2.contains("cite https://spreadprivacy.com/"),
+            "junk cite must stay in the brief: {i2}"
+        );
+        assert!(
+            !i2.contains("cite https://labs.sogeti.com"),
+            "junk host must not be rewritten as a publisher cite: {i2}"
+        );
+    }
+
+    #[test]
+    fn draft_about_https_token_stops_at_trailing_punct() {
+        let (s, i) =
+            parse_draft_about_args(r#"owl merge, cite "https://labs.sogeti.com/hidden-cost")"#);
+        assert_eq!(s, "owl merge");
+        assert!(
+            i.contains("cite https://labs.sogeti.com/hidden-cost"),
+            "{i}"
+        );
+        assert!(!i.contains("hidden-cost)"), "{i}");
+    }
+
+    #[test]
+    fn rework_use_text_and_replace_parse_unchanged() {
+        let use_text = parse_slash_command(
+            "/rework",
+            "DRAFT-20260728-000001 use text: keep the body, with a comma",
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                &use_text,
+                OperatorCommand::Rework { draft_id, instructions }
+                    if draft_id == "DRAFT-20260728-000001"
+                        && instructions.to_ascii_lowercase().contains("use text")
+                        && instructions.contains("keep the body, with a comma")
+            ),
+            "rework use text must keep the comma body: {use_text:?}"
+        );
+        let replace =
+            parse_slash_command("/rework", r#"DRAFT-20260728-000001 replace "A" to "B""#).unwrap();
+        assert_eq!(
+            replace,
+            OperatorCommand::Rework {
+                draft_id: "DRAFT-20260728-000001".into(),
+                instructions: r#"replace "A" to "B""#.into(),
+            }
+        );
     }
 
     #[test]

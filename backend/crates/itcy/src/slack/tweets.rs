@@ -368,6 +368,24 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
 
     pub(crate) async fn tweet_reply(&self, topic: &str, instructions: &str) -> String {
         let operator_brief = compose_operator_brief(topic, instructions);
+        if crate::sources::tweet_footer::draft_about_missing_operator_source(&operator_brief) {
+            return crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK.to_string();
+        }
+        let tweet_id = self.alloc_building_tweet(topic);
+        self.start_tweet_research_session(&operator_brief, &tweet_id, topic, instructions)
+            .await;
+        let built = build_grounded_tweet(
+            &self.llm,
+            &self.config.state_db_path,
+            self.embed.as_ref(),
+            &operator_brief,
+            Some(self.tools.as_ref()),
+        )
+        .await;
+        self.finish_tweet_reply(topic, &operator_brief, &tweet_id, built)
+    }
+
+    fn alloc_building_tweet(&self, topic: &str) -> String {
         let tweet_id = crate::sources::tweet_footer::next_tweet_id(&self.config.state_db_path)
             .unwrap_or_else(|e| {
                 warn!(error = %e, "slack: tweet id allocate failed; using fallback");
@@ -378,9 +396,19 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
         {
             warn!(error = %e, tweet_id = %tweet_id, "slack: tweet building stub persist failed");
         }
+        tweet_id
+    }
+
+    async fn start_tweet_research_session(
+        &self,
+        operator_brief: &str,
+        tweet_id: &str,
+        topic: &str,
+        instructions: &str,
+    ) {
         match self
             .tools
-            .begin_research_session(&operator_brief, &tweet_id)
+            .begin_research_session(operator_brief, tweet_id)
             .await
         {
             Ok(dir) => {
@@ -396,18 +424,27 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
             }
             Err(e) => warn!(error = %e, "slack: could not start tweet research session log"),
         }
-        match build_grounded_tweet(
-            &self.llm,
-            &self.config.state_db_path,
-            self.embed.as_ref(),
-            &operator_brief,
-            Some(self.tools.as_ref()),
-        )
-        .await
-        {
+    }
+
+    fn finish_tweet_reply(
+        &self,
+        topic: &str,
+        operator_brief: &str,
+        tweet_id: &str,
+        built: Result<crate::sources::rag::GroundedDraft, RagError>,
+    ) -> String {
+        match built {
             Ok(mut draft) => {
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief)
+                    && crate::sources::tweet_footer::urls_lack_reliable_source(&draft.link_options)
+                {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
                 draft.subject = topic.trim().to_string();
-                if let Err(e) = self.persist_grounded_draft(&tweet_id, &draft) {
+                if let Err(e) = self.persist_grounded_draft(tweet_id, &draft) {
                     error!(error = %e, "slack tweet store failed");
                     return e;
                 }
@@ -421,12 +458,13 @@ Try `/tweet_about` with an explicit topic, or `/propose_tweet N` from the digest
                 )
             }
             Err(RagError::NoSources(s)) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief) {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
+                self.mark_tweet_failed(tweet_id);
                 format!(
                     "No corpus hits yet for `{s}`, and the model could not ground a tweet.\n\n\
 Try /tweet_about again.\n\n\
@@ -434,30 +472,37 @@ Tweet `{tweet_id}` marked failed"
                 )
             }
             Err(RagError::NotATweet) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                self.mark_tweet_failed(tweet_id);
                 format!(
                     "Tweet writer failed (essay instead of a tweet).\n\n\
 Tweet `{tweet_id}` marked failed."
                 )
             }
             Err(e) => {
-                let _ = DraftStore::open(&self.config.state_db_path)
-                    .ok()
-                    .and_then(|st| {
-                        st.mark_status_from(&tweet_id, status::BUILDING, status::FAILED)
-                            .ok()
-                    });
+                if crate::slack::handler::draft_about_serp_without_cite(None, operator_brief)
+                    && crate::slack::handler::rag_error_is_missing_publisher(&e)
+                {
+                    return crate::slack::handler::refuse_invented_source_reply(
+                        &self.config.state_db_path,
+                        tweet_id,
+                    );
+                }
+                self.mark_tweet_failed(tweet_id);
                 error!(error = %e, "slack grounded tweet failed");
                 format!(
                     "ITCy could not build a grounded tweet ({e}). Tweet `{tweet_id}` marked failed."
                 )
             }
         }
+    }
+
+    fn mark_tweet_failed(&self, tweet_id: &str) {
+        let _ = DraftStore::open(&self.config.state_db_path)
+            .ok()
+            .and_then(|st| {
+                st.mark_status_from(tweet_id, status::BUILDING, status::FAILED)
+                    .ok()
+            });
     }
 
     pub(crate) async fn propose_tweet_reply(
@@ -638,5 +683,269 @@ Status: **published**.",
             body = slack_tweet_body(&stored.body),
             next = open_tweet_next(tweet_id),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bat::store::DraftStore;
+    use crate::llm::client::{LlmClient, LlmError, LlmMessage, LlmResponse, LlmRole, LlmToolDef};
+    use crate::llm::router::{ChainCandidate, FailoverRouter, TaskChains, TaskKind};
+    use crate::slack::handler::SlackRuntimeConfig;
+    use crate::sources::embed::MockEmbedClient;
+    use crate::sources::rag::RagError;
+    use crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK;
+    use crate::tools::ItcyTools;
+    use async_trait::async_trait;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    struct IdleLlm;
+
+    #[async_trait]
+    impl LlmClient for IdleLlm {
+        fn provider_id(&self) -> &'static str {
+            "test"
+        }
+
+        async fn chat(
+            &self,
+            _messages: &[LlmMessage],
+            _model: &str,
+            _tools: Option<&[LlmToolDef]>,
+        ) -> Result<LlmResponse, LlmError> {
+            Ok(LlmResponse {
+                message: LlmMessage {
+                    role: LlmRole::Assistant,
+                    content: "unused".into(),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                finish_reason: "stop".into(),
+                usage: None,
+            })
+        }
+    }
+
+    fn restore_twitter_pulse_cmd(prev: Option<String>) {
+        // SAFETY: tests restore the pulse override they installed.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("ITCY_TWITTER_PULSE_CMD", v),
+                None => std::env::remove_var("ITCY_TWITTER_PULSE_CMD"),
+            }
+        }
+    }
+
+    fn tweet_test_runtime() -> SlackRuntime {
+        let dir = std::env::temp_dir().join(format!(
+            "itcy-tweet-refuse-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("runtime.db");
+        let export = dir.join("linkedin-export");
+        let _ = std::fs::create_dir_all(&export);
+        let embed: Arc<dyn crate::sources::embed::EmbedClient> = Arc::new(MockEmbedClient);
+        let tools = Arc::new(ItcyTools::new(
+            db.clone(),
+            Arc::clone(&embed),
+            PathBuf::from("/bin/false"),
+        ));
+        let mut clients = HashMap::new();
+        clients.insert("test".into(), Arc::new(IdleLlm) as Arc<dyn LlmClient>);
+        let chains = TaskChains::new()
+            .with_chain(
+                TaskKind::Freeform,
+                vec![ChainCandidate::new("test", "mock")],
+            )
+            .with_chain(TaskKind::Load, vec![ChainCandidate::new("test", "mock")])
+            .with_chain(TaskKind::Draft, vec![ChainCandidate::new("test", "mock")]);
+        let router = Arc::new(FailoverRouter::new(clients, chains));
+        let cfg = SlackRuntimeConfig {
+            bot_token: "xoxb-test".into(),
+            app_token: "xapp-test".into(),
+            channel_id: "C_TEST".into(),
+            daily_digest_channel_id: String::new(),
+            bind: "127.0.0.1:0".into(),
+            max_context_messages: 8,
+            state_db_path: db,
+            linkedin_export_dir: export,
+        };
+        SlackRuntime::new(cfg, router, embed, tools).expect("runtime")
+    }
+
+    fn grounded(id: &str, links: Vec<String>) -> crate::sources::GroundedDraft {
+        crate::sources::GroundedDraft {
+            draft_id: id.into(),
+            subject: "owl merge".into(),
+            body: "A tweet body.".into(),
+            model: "test".into(),
+            tokens_in: 1,
+            tokens_out: 1,
+            source_labels: Vec::new(),
+            link_options: links,
+            research_pack: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn tweet_reply_with_https_cite_runs_load_then_finish() {
+        let prev = std::env::var("ITCY_TWITTER_PULSE_CMD").ok();
+        // SAFETY: this test stubs pulse so LOAD does not scrape live X.
+        unsafe {
+            std::env::set_var("ITCY_TWITTER_PULSE_CMD", "/bin/true");
+        }
+        let rt = tweet_test_runtime();
+        let reply = rt
+            .tweet_reply("owl merge", "cite https://labs.sogeti.com/hidden-cost")
+            .await;
+        restore_twitter_pulse_cmd(prev);
+        restore_twitter_pulse_cmd(Some("/bin/true".into()));
+        restore_twitter_pulse_cmd(None);
+        assert!(
+            !reply.is_empty(),
+            "cited tweet_reply must return a Slack body or failure: {reply}"
+        );
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn tweet_about_http_cite_refuses_before_stub() {
+        let rt = tweet_test_runtime();
+        let reply = rt
+            .tweet_reply("owl merge", "cite http://labs.sogeti.com/hidden-cost")
+            .await;
+        assert_eq!(reply, NO_SOURCE_FOUND_SLACK);
+        assert!(
+            DraftStore::open(&rt.config.state_db_path)
+                .unwrap()
+                .list_by_id_prefix("TWEET-", 50)
+                .unwrap()
+                .is_empty(),
+            "http cite must not allocate a building tweet"
+        );
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn finish_tweet_reply_refuses_junk_serp_without_leaving_open_row() {
+        let rt = tweet_test_runtime();
+        let id = rt.alloc_building_tweet("owl merge");
+        let refused = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, find news",
+            &id,
+            Ok(grounded(&id, vec!["https://spreadprivacy.com/".into()])),
+        );
+        assert_eq!(refused, NO_SOURCE_FOUND_SLACK);
+        assert!(
+            DraftStore::open(&rt.config.state_db_path)
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .is_none()
+        );
+
+        let id2 = rt.alloc_building_tweet("owl merge");
+        assert_eq!(
+            rt.finish_tweet_reply(
+                "owl merge",
+                "owl merge, find news",
+                &id2,
+                Err(RagError::NoSources("owl merge".into())),
+            ),
+            NO_SOURCE_FOUND_SLACK
+        );
+
+        let id3 = rt.alloc_building_tweet("owl merge");
+        assert_eq!(
+            rt.finish_tweet_reply(
+                "owl merge",
+                "owl merge, find news",
+                &id3,
+                Err(RagError::Store("Link options empty".into())),
+            ),
+            NO_SOURCE_FOUND_SLACK
+        );
+
+        let id4 = rt.alloc_building_tweet("owl merge");
+        let saved = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, find news",
+            &id4,
+            Ok(grounded(
+                &id4,
+                vec!["https://labs.sogeti.com/hidden-cost".into()],
+            )),
+        );
+        assert!(saved.contains("Saved as open tweet"), "{saved}");
+
+        let id5 = rt.alloc_building_tweet("owl merge");
+        let cited_miss = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, cite https://labs.sogeti.com/hidden-cost",
+            &id5,
+            Err(RagError::NoSources("owl merge".into())),
+        );
+        assert!(cited_miss.contains("marked failed"), "{cited_miss}");
+
+        let id6 = rt.alloc_building_tweet("owl merge");
+        let essay = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, cite https://labs.sogeti.com/hidden-cost",
+            &id6,
+            Err(RagError::NotATweet),
+        );
+        assert!(essay.contains("essay instead of a tweet"), "{essay}");
+
+        let id7 = rt.alloc_building_tweet("owl merge");
+        let embed_fail = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, find news",
+            &id7,
+            Err(RagError::Embed("offline".into())),
+        );
+        assert!(
+            embed_fail.contains("could not build a grounded tweet"),
+            "{embed_fail}"
+        );
+
+        let id8 = rt.alloc_building_tweet("owl merge");
+        let mismatch = rt.finish_tweet_reply(
+            "owl merge",
+            "owl merge, cite https://labs.sogeti.com/hidden-cost",
+            &id8,
+            Ok(grounded("TWEET-OTHER", Vec::new())),
+        );
+        assert!(mismatch.contains("Could not save"), "{mismatch}");
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn tweet_research_session_starts_and_bad_db_uses_fallback_id() {
+        let rt = tweet_test_runtime();
+        rt.start_tweet_research_session("owl merge", "TWEET-20261224-000099", "owl merge", "")
+            .await;
+        drop(rt);
+        let mut broken = tweet_test_runtime();
+        broken.config.state_db_path = broken
+            .config
+            .state_db_path
+            .parent()
+            .expect("temp dir")
+            .to_path_buf();
+        let id = broken.alloc_building_tweet("owl merge");
+        assert!(
+            id.contains("UNKNOWN"),
+            "unreadable state db must use fallback id: {id}"
+        );
+        broken.mark_tweet_failed(&id);
+        drop(broken);
     }
 }

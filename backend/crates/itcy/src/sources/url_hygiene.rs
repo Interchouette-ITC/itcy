@@ -114,8 +114,13 @@ pub fn is_junk_or_search_url(url: &str) -> bool {
         || is_linkedin_host(&l)
         || l.contains("google.com/search")
         || l.contains("google.com/sorry")
+        || l.contains("news.google.com")
         || l.contains("search.brave.com")
         || l.contains("duckduckgo.com")
+        || l.contains("start.duckduckgo.com")
+        || l.contains("spreadprivacy.com")
+        || l.contains("bing.com")
+        || host_is_duck_com(&l)
         || l.contains("duck.ai")
         || l.contains("apps.apple.com")
         || l.contains("insideduckduckgo.substack.com")
@@ -138,6 +143,14 @@ pub fn is_junk_or_search_url(url: &str) -> bool {
         return true;
     }
     host_is_placeholder(&l)
+}
+
+fn host_is_duck_com(url_lower: &str) -> bool {
+    let Some(host) = url_host(url_lower) else {
+        return false;
+    };
+    let h = host.strip_prefix("www.").unwrap_or(host);
+    h == "duck.com"
 }
 
 /// Sharing actions are not source pages, even when they are reachable.
@@ -740,6 +753,26 @@ mod tests {
         ));
         assert!(is_junk_or_search_url(
             "https://insideduckduckgo.substack.com/?showWelcome=true"
+        ));
+    }
+
+    #[test]
+    fn rejects_search_engine_fallback_hosts() {
+        for url in [
+            "https://spreadprivacy.com/",
+            "https://www.bing.com/search?q=rust",
+            "https://duck.com/",
+            "https://search.brave.com/search?q=x",
+            "https://news.google.com/home",
+            "https://start.duckduckgo.com/",
+            "https://duckduckgo.com/?q=rust",
+            "https://www.google.com/search?q=rust",
+        ] {
+            assert!(is_junk_or_search_url(url), "{url}");
+            assert!(!is_allowed_tweet_cite(url), "{url}");
+        }
+        assert!(!is_junk_or_search_url(
+            "https://labs.sogeti.com/the-hidden-cost-of-ai-coding/"
         ));
     }
 
