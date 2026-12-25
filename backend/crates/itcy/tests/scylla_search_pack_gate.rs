@@ -57,6 +57,7 @@ fn scylla_query_is_full_subject_not_first_token() {
 }
 
 #[tokio::test]
+#[ignore = "live network: publishers may 403 CI runners; run with --ignored"]
 async fn scylla_obvious_urls_pass_publisher_probe() {
     let client = reqwest::Client::builder()
         .user_agent("ITCy/0.1 (+https://interchouette.net; publisher URL probe)")
@@ -83,6 +84,7 @@ async fn scylla_obvious_urls_pass_publisher_probe() {
 }
 
 #[tokio::test]
+#[ignore = "live network: publishers may 403 CI runners; run with --ignored"]
 async fn scylla_pack_pipeline_keeps_three_links_after_probe() {
     let extracted = vec![
         BLOG_2026.to_string(),
