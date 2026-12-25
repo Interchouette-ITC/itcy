@@ -1124,12 +1124,20 @@ fn extract_draft_or_tweet_id(args: &str) -> Option<String> {
         .find_map(draft_or_tweet_id_from_token)
 }
 
+/// Split slash args into the first `DRAFT-` / `TWEET-` / reply id and the raw text after it.
+///
+/// The remainder is kept verbatim (only leading whitespace trimmed) so a
+/// `/rework <id> use text:` paste keeps its line breaks and paragraphs. Rejoining
+/// whitespace-split tokens flattened them, which merged paragraphs and glued a pasted
+/// cite URL onto the last emoji line (DRAFT-20261225-000411 / 000412).
 fn split_draft_or_tweet_id_and_rest(args: &str) -> Option<(String, String)> {
-    let tokens: Vec<&str> = args.split_whitespace().collect();
-    for (i, tok) in tokens.iter().enumerate() {
+    let mut offset = 0;
+    for tok in args.split_whitespace() {
+        let start = offset + args[offset..].find(tok)?;
+        let end = start + tok.len();
+        offset = end;
         if let Some(id) = draft_or_tweet_id_from_token(tok) {
-            let rest = tokens[i + 1..].join(" ");
-            return Some((id, rest));
+            return Some((id, args[end..].trim_start().to_string()));
         }
     }
     None
@@ -1738,6 +1746,21 @@ Amp commentary here.\n\n\
             "{i}"
         );
         assert!(!i.contains("hidden-cost)"), "{i}");
+    }
+
+    #[test]
+    fn rework_use_text_keeps_line_breaks_and_paragraphs() {
+        let parsed = parse_inline_slash_text(
+            "/rework DRAFT-20261225-000411, use text:\\nFirst paragraph. \u{1F980}\\n\\nSecond paragraph. \u{1F989}\\n\\nhttps://www.infoq.com/news/2026/12/exact-cross-platform-apps/",
+        )
+        .expect("inline slash");
+        let Ok(OperatorCommand::Rework { instructions, .. }) = parsed else {
+            panic!("expected rework: {parsed:?}");
+        };
+        assert_eq!(
+            instructions,
+            "use text:\\nFirst paragraph. \u{1F980}\\n\\nSecond paragraph. \u{1F989}\\n\\nhttps://www.infoq.com/news/2026/12/exact-cross-platform-apps/"
+        );
     }
 
     #[test]
