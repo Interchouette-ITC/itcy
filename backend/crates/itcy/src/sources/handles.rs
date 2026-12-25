@@ -970,8 +970,21 @@ fn handle_blocks(text: &str, lines: &[&str]) -> Result<Vec<HandleBlock>, Handles
         .collect())
 }
 
-/// Key and value text of a `key = value` line: `(key, value_start, value_end)` byte offsets.
-fn toml_line_key(line: &str) -> Option<(String, usize, usize)> {
+/// A `key = value` assignment inside a block; the value may span several lines.
+struct Assignment {
+    key: String,
+    /// Line of the `key =` part.
+    line: usize,
+    /// Last line of the value.
+    end_line: usize,
+    /// Byte offset of the value on `line`.
+    value_start: usize,
+    /// Byte offset just past the value on `end_line`.
+    value_end: usize,
+}
+
+/// Key and `=` of a `key = ...` line: `(key, offset just past '=')`.
+fn toml_line_key_head(line: &str) -> Option<(String, usize)> {
     let b = line.as_bytes();
     let mut i = line.len() - line.trim_start().len();
     if i >= b.len() || b[i] == b'#' {
@@ -1015,27 +1028,160 @@ fn toml_line_key(line: &str) -> Option<(String, usize, usize)> {
     while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
         i += 1;
     }
-    let value_start = i;
-    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
-        let q = b[i];
-        let triple = b[i..].starts_with(&[q, q, q]);
-        if triple {
-            return None;
-        }
-        i += 1;
-        while i < b.len() && b[i] != q {
-            if q == b'"' && b[i] == b'\\' {
-                i += 1;
+    Some((key, i))
+}
+
+/// Find the closing delimiter of a multi-line string opened before (`line`, `from`).
+///
+/// Returns `(line, offset just past the closing delimiter)`.
+fn multiline_close(body: &[String], line: usize, from: usize, delim: u8) -> Option<(usize, usize)> {
+    let mut l = line;
+    let mut i = from;
+    loop {
+        let b = body.get(l)?.as_bytes();
+        while i < b.len() {
+            if delim == b'"' && b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == delim {
+                let mut run = 0;
+                while i + run < b.len() && b[i + run] == delim {
+                    run += 1;
+                }
+                if run >= 3 {
+                    // Up to two extra quotes may belong to the content.
+                    return Some((l, i + run.min(5)));
+                }
+                i += run.max(1);
+                continue;
             }
             i += 1;
         }
-        i = (i + 1).min(b.len());
-    } else {
-        while i < b.len() && b[i] != b'#' && b[i] != b' ' && b[i] != b'\t' && b[i] != b'\r' {
-            i += 1;
+        l += 1;
+        i = 0;
+    }
+}
+
+/// All assignments of a block, skipping lines inside multi-line string values.
+fn block_assignments(body: &[String]) -> Vec<Assignment> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < body.len() {
+        let line = &body[idx];
+        let Some((key, vs)) = toml_line_key_head(line) else {
+            idx += 1;
+            continue;
+        };
+        let bytes = line.as_bytes();
+        let mut item = Assignment {
+            key,
+            line: idx,
+            end_line: idx,
+            value_start: vs,
+            value_end: line.trim_end().len(),
+        };
+        if vs < bytes.len() && (bytes[vs] == b'"' || bytes[vs] == b'\'') {
+            let quote = bytes[vs];
+            if bytes[vs..].starts_with(&[quote, quote, quote]) {
+                if let Some((el, ve)) = multiline_close(body, idx, vs + 3, quote) {
+                    item.end_line = el;
+                    item.value_end = ve;
+                } else {
+                    item.end_line = body.len() - 1;
+                    item.value_end = body[body.len() - 1].len();
+                }
+            } else {
+                let mut pos = vs + 1;
+                while pos < bytes.len() && bytes[pos] != quote {
+                    if quote == b'"' && bytes[pos] == b'\\' {
+                        pos += 1;
+                    }
+                    pos += 1;
+                }
+                item.value_end = (pos + 1).min(bytes.len());
+            }
+        } else {
+            let mut pos = vs;
+            while pos < bytes.len()
+                && bytes[pos] != b'#'
+                && bytes[pos] != b' '
+                && bytes[pos] != b'\t'
+                && bytes[pos] != b'\r'
+            {
+                pos += 1;
+            }
+            item.value_end = pos;
+        }
+        idx = item.end_line + 1;
+        out.push(item);
+    }
+    out
+}
+
+/// Apply the fields of `after` to the lines of one block, changing only the
+/// assignments whose values differ and keeping every other line.
+fn rewrite_block_fields(body: &mut Vec<String>, after: &HandleEntry) {
+    let fields = [
+        ("name", &after.name),
+        ("linkedin", &after.linkedin),
+        ("x", &after.x),
+        ("linkedin_url", &after.linkedin_url),
+        ("x_url", &after.x_url),
+    ];
+    let assignments = block_assignments(body);
+    // Edits are applied bottom-up so earlier line indices stay valid.
+    let mut edits: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut inserts: Vec<String> = Vec::new();
+    for (key, value) in fields {
+        let found = assignments.iter().find(|a| a.key == key);
+        match found {
+            Some(a) => {
+                let current: Option<String> =
+                    toml::from_str::<toml::Table>(&body[a.line..=a.end_line].join("\n"))
+                        .ok()
+                        .and_then(|t| t.get(key).and_then(toml::Value::as_str).map(str::to_string));
+                if current.as_deref().map(str::trim) == Some(value.as_str()) {
+                    continue;
+                }
+                if value.is_empty() {
+                    edits.push((a.line, a.end_line, None));
+                    continue;
+                }
+                let quoted = format!("\"{}\"", toml_escape(value));
+                let line = format!(
+                    "{}{}{}",
+                    &body[a.line][..a.value_start],
+                    quoted,
+                    &body[a.end_line][a.value_end..]
+                );
+                edits.push((a.line, a.end_line, Some(line)));
+            }
+            None if !value.is_empty() => {
+                inserts.push(format!("{key} = \"{}\"", toml_escape(value)));
+            }
+            None => {}
         }
     }
-    Some((key, value_start, i))
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (from, to, line) in edits {
+        match line {
+            Some(l) => {
+                body.splice(from..=to, [l]);
+            }
+            None => {
+                body.drain(from..=to);
+            }
+        }
+    }
+    if !inserts.is_empty() {
+        let at = block_assignments(body)
+            .iter()
+            .map(|a| a.end_line + 1)
+            .max()
+            .unwrap_or(0);
+        body.splice(at..at, inserts);
+    }
 }
 
 /// Rewrite the `[[handle]]` block of `before` in `handles.toml` with `after`.
@@ -1043,8 +1189,8 @@ fn toml_line_key(line: &str) -> Option<(String, usize, usize)> {
 /// The block is located by its parsed `name` (case-insensitive). Only the key
 /// lines whose values changed are rewritten; comments, unknown keys and every
 /// other line of the block are kept. When no block has that name, the corrected
-/// row is appended, unless another block carries its profile URL under a
-/// different name, in which case nothing is written and an error is returned.
+/// nothing is written and an error is returned, whether or not another block
+/// carries its profile URL under a different name.
 /// The file is replaced atomically (temp file + rename).
 ///
 /// # Errors
@@ -1078,7 +1224,10 @@ pub fn replace_handle_toml_block(
                 before.name
             ))));
         }
-        return append_handle_toml(path, after);
+        return Err(HandlesError::Io(std::io::Error::other(format!(
+            "handles.toml has no block named {:?}; refusing to append a duplicate row",
+            before.name
+        ))));
     };
     let block = &blocks[bi];
     let start = block.header;
@@ -1091,45 +1240,7 @@ pub fn replace_handle_toml_block(
         .iter()
         .map(|l| (*l).to_string())
         .collect();
-    let fields = [
-        ("name", &after.name),
-        ("linkedin", &after.linkedin),
-        ("x", &after.x),
-        ("linkedin_url", &after.linkedin_url),
-        ("x_url", &after.x_url),
-    ];
-    for (key, value) in fields {
-        let found = body
-            .iter()
-            .position(|l| toml_line_key(l).is_some_and(|(k, _, _)| k == key));
-        match found {
-            Some(pos) => {
-                let Some((_, vs, ve)) = toml_line_key(&body[pos]) else {
-                    continue;
-                };
-                let current: Option<String> = toml::from_str::<toml::Table>(&body[pos])
-                    .ok()
-                    .and_then(|t| t.get(key).and_then(toml::Value::as_str).map(str::to_string));
-                if current.as_deref().map(str::trim) == Some(value.as_str()) {
-                    continue;
-                }
-                if value.is_empty() {
-                    body.remove(pos);
-                    continue;
-                }
-                let quoted = format!("\"{}\"", toml_escape(value));
-                body[pos] = format!("{}{}{}", &body[pos][..vs], quoted, &body[pos][ve..]);
-            }
-            None if !value.is_empty() => {
-                let at = body
-                    .iter()
-                    .rposition(|l| toml_line_key(l).is_some())
-                    .map_or(0, |p| p + 1);
-                body.insert(at, format!("{key} = \"{}\"", toml_escape(value)));
-            }
-            None => {}
-        }
-    }
+    rewrite_block_fields(&mut body, after);
     let mut out_lines: Vec<String> = lines[..=start].iter().map(|l| (*l).to_string()).collect();
     out_lines.extend(body);
     out_lines.extend(lines[body_end..].iter().map(|l| (*l).to_string()));
@@ -2522,6 +2633,67 @@ mod tests {
         after.x_url = "https://x.com/alpha2".into();
         let err = replace_handle_toml_block(&path, &before, &after).expect_err("refuse");
         assert!(err.to_string().contains("another name"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), seed);
+    }
+
+    #[test]
+    fn handle_add_rewrites_multiline_string_name_in_place() {
+        for (open, seed_name) in [
+            ("\"\"\"", "name = \"\"\"Example\"\"\""),
+            ("'''", "name = '''Example'''"),
+            ("multi", "name = \"\"\"\\nExample\"\"\""),
+        ] {
+            let seed = format!(
+                "[[handle]]\n{seed_name}\nx = \"@oldx\"\n\n[[handle]]\nname = \"Beta\"\nx = \"@beta\"\n"
+            );
+            let (_dir, path, mut idx) = seeded_handles(&seed);
+            let out = apply_handle_add(&mut idx, &path, "Example @example @newx").expect(open);
+            assert!(
+                matches!(out, HandleAddOutcome::Updated { .. }),
+                "{open}: {out:?}"
+            );
+            let text = std::fs::read_to_string(&path).expect("read");
+            let reloaded =
+                load_handles_from(&path).unwrap_or_else(|e| panic!("{open}: {e}\n{text}"));
+            assert_eq!(reloaded.len(), 2, "{text}");
+            assert_eq!(reloaded.entries[0].name, "Example", "{text}");
+            assert_eq!(reloaded.entries[0].x, "@newx", "{text}");
+            assert_eq!(reloaded.entries[1].name, "Beta", "{text}");
+            assert_eq!(text.matches("name =").count(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn handle_add_ignores_key_like_lines_inside_multiline_unknown_values() {
+        let seed = "[[handle]]\nname = \"Alpha\"\nnote = \"\"\"\nx = \"@inside\"\n\"\"\"\nx = \"@alpha\"\nx_url = \"https://x.com/alpha\"\n";
+        let (_dir, path, mut idx) = seeded_handles(seed);
+        let out = apply_handle_add(&mut idx, &path, "Alpha @alpha @zeta").expect("run");
+        assert!(matches!(out, HandleAddOutcome::Updated { .. }), "{out:?}");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("x = \"@inside\""), "{text}");
+        let reloaded = load_handles_from(&path).expect("reload");
+        assert_eq!(reloaded.entries[0].x, "@zeta", "{text}");
+        assert!(
+            text.contains("note = \"\"\"\nx = \"@inside\"\n\"\"\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn replace_block_errors_when_named_block_is_missing() {
+        let seed = "[[handle]]\nname = \"Beta\"\nx = \"@beta\"\nx_url = \"https://x.com/beta\"\n";
+        let (_dir, path, _idx) = seeded_handles(seed);
+        let before = HandleEntry {
+            name: "Alpha".into(),
+            linkedin: String::new(),
+            x: "@alpha".into(),
+            linkedin_url: String::new(),
+            x_url: "https://x.com/alpha".into(),
+        };
+        let mut after = before.clone();
+        after.x = "@zeta".into();
+        let err = replace_handle_toml_block(&path, &before, &after).expect_err("missing");
+        assert!(err.to_string().contains("no block named"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), seed);
     }
 }
