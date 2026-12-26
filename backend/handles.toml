@@ -7641,3 +7641,42 @@ linkedin = "@matthew-corallo-45a8367a"
 x = "@TheBlueMatt"
 linkedin_url = "https://www.linkedin.com/in/matthew-corallo-45a8367a/"
 x_url = "https://x.com/thebluematt"
+
+[[handle]]
+name = "Expo"
+linkedin = "@expo-dev"
+x = "@expo"
+linkedin_url = "https://www.linkedin.com/company/expo-dev/"
+x_url = "https://x.com/expo"
+
+[[handle]]
+name = "Charlie Cheever"
+linkedin = "@ccheever"
+linkedin_url = "https://www.linkedin.com/in/ccheever/"
+
+[[handle]]
+name = "Arbitrum"
+linkedin = "@arbitrum"
+linkedin_url = "https://www.linkedin.com/company/arbitrum/"
+
+[[handle]]
+name = "Binance"
+linkedin = "@binance"
+linkedin_url = "https://www.linkedin.com/company/binance/"
+
+[[handle]]
+name = "Phoronix"
+linkedin = "@phoronix"
+x = "@phoronix"
+linkedin_url = "https://www.linkedin.com/company/phoronix/"
+x_url = "https://x.com/phoronix"
+
+[[handle]]
+name = "BeInCrypto"
+linkedin = "@beincrypto"
+linkedin_url = "https://www.linkedin.com/company/beincrypto/"
+
+[[handle]]
+name = "Rui Ueyama"
+linkedin = "@rui314"
+linkedin_url = "https://www.linkedin.com/in/rui314/"
