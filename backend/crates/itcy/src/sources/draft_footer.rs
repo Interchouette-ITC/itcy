@@ -1144,6 +1144,12 @@ pub fn apply_rework_keyword_edits(body: &str, instructions: &str) -> String {
         }
     }
     out = crate::llm::sanitize::collapse_consecutive_duplicate_emoji(&out);
+    let replaces = extract_rework_replaces(instructions);
+    if replaces.iter().any(|(_, to)| to.is_empty()) {
+        // Deleting a whole line (`replace "See the repo:" to ""`) leaves its
+        // surrounding blank lines behind (`\n\n\n\n`); keep one paragraph break.
+        out = collapse_blank_lines_after_deletion(&out);
+    }
     for (name, handle) in extract_rework_handle_maps(instructions) {
         out = out.replace(&name, &handle);
     }
@@ -1398,6 +1404,27 @@ fn remove_rework_phrase(body: &str, phrase: &str) -> String {
         return norm_body.replacen(&norm_phrase, "", 1);
     }
     body.to_string()
+}
+
+/// Collapse blank-line runs (`\n\n\n` or more, including whitespace-only lines)
+/// left behind when a `replace … to ""` deletes a whole line, down to one paragraph
+/// break (`\n\n`). Single newlines and existing paragraph breaks are kept.
+fn collapse_blank_lines_after_deletion(s: &str) -> String {
+    let normalized = s.replace("\\r\\n", "\\n");
+    let mut out: Vec<&str> = Vec::new();
+    let mut pending_blank = false;
+    for line in normalized.lines() {
+        if line.trim().is_empty() {
+            pending_blank = !out.is_empty();
+            continue;
+        }
+        if pending_blank {
+            out.push("");
+            pending_blank = false;
+        }
+        out.push(line);
+    }
+    out.join("\n")
 }
 
 fn tidy_after_rework_remove(s: &str) -> String {
@@ -2768,6 +2795,50 @@ layered filesystem semantics without dragging a full container stack.";
         assert_ne!(
             missing_rework_replace_outcomes(body, body, r#"replace " /" to """#),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn rework_replace_deleting_whole_line_collapses_leftover_blank_lines() {
+        let body = "No cloud leaks, just 46 MB resident. \u{1F30D}\u{1F4DC}\n\nSee the repo:\n\n#TinyASR #Rust #WASM #OpenSource\n\nhttps://x.com/leopold_dsgn/status/2137198776020512920";
+        let instr = r#"replace "See the repo:" to """#;
+        assert!(rework_instructions_are_keyword_edits_only(instr));
+        let out = apply_rework_keyword_edits(body, instr);
+        assert_eq!(
+            out,
+            "No cloud leaks, just 46 MB resident. \u{1F30D}\u{1F4DC}\n\n#TinyASR #Rust #WASM #OpenSource\n\nhttps://x.com/leopold_dsgn/status/2137198776020512920"
+        );
+        let scrubbed = crate::sources::tweet::scrub_tweet_body(&out);
+        let aerated = crate::sources::tweet_footer::aerate_tweet_commentary(&scrubbed);
+        let parts = crate::publish::tweet_texts_for_api(&aerated).expect("layout");
+        assert!(parts.iter().all(|p| !p.contains("\n\n\n")), "{parts:?}");
+    }
+
+    #[test]
+    fn rework_replace_deleting_crlf_line_collapses_leftover_blank_lines() {
+        let body = "First beat. \u{1F989}\r\n\r\nSee the repo:\r\n\r\n#Rust";
+        let out = apply_rework_keyword_edits(body, r#"replace "See the repo:" to """#);
+        assert_eq!(out, "First beat. \u{1F989}\n\n#Rust");
+    }
+
+    #[test]
+    fn rework_replace_without_deletion_keeps_blank_line_runs() {
+        let body = "Alpha beta.\n\n\nGamma delta.";
+        let out = apply_rework_keyword_edits(body, "replace beta to gamma");
+        assert_eq!(out, "Alpha gamma.\n\n\nGamma delta.");
+    }
+
+    #[test]
+    fn rework_replace_keeps_bullet_characters() {
+        let body = "• 34 MB vs 3.1 GB | • 60M params vs 1.55B | • ~6x faster\n\nForget the bloat.\n\n#TinyASR #Rust #WebAssembly";
+        let out =
+            apply_rework_keyword_edits(body, r##"replace "#TinyASR #Rust #WebAssembly" to """##);
+        assert_eq!(out.matches('•').count(), 3, "{out}");
+        assert_eq!(
+            crate::sources::tweet::scrub_tweet_body(body)
+                .matches('•')
+                .count(),
+            3
         );
     }
 
