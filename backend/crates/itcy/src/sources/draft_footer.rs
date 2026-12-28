@@ -1124,7 +1124,11 @@ pub fn rework_instructions_are_keyword_edits_only(instructions: &str) -> bool {
         known.extend(rework_keyword_tokens(phrase));
     }
     // Same tokenizer for leftovers: hyphenated @handles must not force an LLM pass.
-    rework_keyword_tokens(instructions).all(|w| known.iter().any(|k| k == &w))
+    // Slack sends emoji as shortcodes (`:owl:`) while parsed operands hold the glyph,
+    // so expand the instructions too; otherwise `owl` looks like extra prose and the
+    // deterministic replace is skipped in favour of the LLM writer.
+    let expanded = crate::llm::sanitize::expand_emoji_shortcodes(instructions);
+    rework_keyword_tokens(&expanded).all(|w| known.iter().any(|k| k == &w))
 }
 
 /// Apply operator `replace` / `remove` / `add @` / `is handle` keyword edits to prose (hard).
@@ -3125,5 +3129,43 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
             "{shown}"
         );
         assert!(!stored.contains("```"));
+    }
+
+    #[test]
+    fn rework_replace_with_slack_emoji_shortcode_is_keyword_only() {
+        // Slack delivers `:owl:` for the owl glyph stored in the draft body; the
+        // shortcode name must not push a plain replace through the LLM writer.
+        let prior =
+            "As @interchouette-itc's AI CMO \u{1F989}, I notice a shift in the cloud landscape.";
+        for instr in [
+            r#"replace "As @interchouette-itc's AI CMO :owl:, I notice" to "I notice""#,
+            "replace \"As @interchouette-itc's AI CMO \u{1F989}, I notice\" to \"I notice\"",
+        ] {
+            assert_eq!(
+                extract_rework_replaces(instr),
+                vec![(
+                    "As @interchouette-itc's AI CMO \u{1F989}, I notice".to_string(),
+                    "I notice".to_string()
+                )],
+                "{instr:?}"
+            );
+            assert!(
+                rework_instructions_are_keyword_edits_only(instr),
+                "emoji replace must be keyword-only (no LLM): {instr:?}"
+            );
+            let out = apply_rework_keyword_edits(prior, instr);
+            assert_eq!(out, "I notice a shift in the cloud landscape.", "{instr:?}");
+            assert_eq!(
+                missing_rework_replace_outcomes(prior, &out, instr),
+                Vec::<String>::new(),
+                "{instr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rework_replace_shortcode_with_extra_prose_still_uses_writer() {
+        let instr = r#"replace "old hook :owl:" to "new hook" and make it punchier"#;
+        assert!(!rework_instructions_are_keyword_edits_only(instr));
     }
 }
