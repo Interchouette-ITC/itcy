@@ -426,6 +426,22 @@ async fn attach_rework_draft_links(
             pack_urls,
         )
         .await;
+    let (mut body, mut link_options) = (body, link_options);
+    if link_options
+        .first()
+        .is_some_and(|u| crate::sources::url_hygiene::is_x_status_url(u))
+        || extract_in_post_url(&body)
+            .as_deref()
+            .is_some_and(crate::sources::url_hygiene::is_x_status_url)
+    {
+        crate::sources::draft_url::demote_x_status_links_for_linkedin(&mut link_options, pack_urls);
+        let publisher = link_options
+            .first()
+            .filter(|u| !crate::sources::url_hygiene::is_x_status_url(u))
+            .cloned()
+            .unwrap_or_default();
+        body = set_single_in_post_url(&body, &publisher);
+    }
     // Cite rewrite can leave a lone mascot glyph above the URL; fold into prose.
     let body = crate::sources::draft_footer::aerate_linkedin_draft(&body);
     (body, link_options, primary)
@@ -479,6 +495,24 @@ async fn apply_draft_replacement(
             &pack_urls,
         )
         .await;
+    if extract_in_post_url(&body)
+        .as_deref()
+        .is_some_and(crate::sources::url_hygiene::is_x_status_url)
+        || link_options
+            .first()
+            .is_some_and(|u| crate::sources::url_hygiene::is_x_status_url(u))
+    {
+        crate::sources::draft_url::demote_x_status_links_for_linkedin(
+            &mut link_options,
+            &pack_urls,
+        );
+        let publisher = link_options
+            .first()
+            .filter(|u| !crate::sources::url_hygiene::is_x_status_url(u))
+            .cloned()
+            .unwrap_or_default();
+        body = set_single_in_post_url(&body, &publisher);
+    }
     body = strip_leading_draft_id(&body);
     body = crate::sources::handles::ensure_linkedin_brand_mention(&body);
     // No pack handle inject on /rework: an operator who removed a handle (use text or
