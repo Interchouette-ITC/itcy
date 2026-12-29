@@ -563,7 +563,7 @@ Never claim you ran /change_url, /accept, or /rework."
                     self.change_draft_url_reply(&draft_id, &choice)
                 }
             }
-            OperatorCommand::List => self.list_saved_reply(),
+            OperatorCommand::List => self.list_saved_reply().await,
             OperatorCommand::Show { ids } => self.show_saved_ids_reply(&ids).await,
             OperatorCommand::Delete { ids } => self.delete_saved_ids_reply(&ids).await,
             OperatorCommand::ProposeDraft { digest_id, indices } => {
@@ -2005,7 +2005,7 @@ mod tests {
                 research_pack: String::new(),
             }))
             .expect("upsert xreply");
-        let text = rt.list_saved_reply();
+        let text = rt.list_saved_reply().await;
         drop(rt);
         assert!(text.contains("LinkedIn replies"), "{text}");
         assert!(text.contains("X replies"), "{text}");
