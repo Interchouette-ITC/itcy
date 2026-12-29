@@ -857,6 +857,16 @@ pub async fn build_grounded_draft(
     build_grounded_draft_with_cite(router, db_path, embed, subject, "", tools, None).await
 }
 
+/// Writer note when a `LinkedIn` draft is sourced from an X post.
+const LINKEDIN_X_SOURCE_NOTE: &str = "The cite is an X post. Write the LinkedIn post about the article, project, or news that the X post links or describes (see the publisher URLs in ResearchPack candidates). Do not describe the source as an X post, a tweet, or a post from an X account, and do not mention that it was posted on X. The in-post link must be the publisher article URL, never an x.com or twitter.com status URL.";
+
+fn linkedin_x_source_note(subject: &str) -> Option<&'static str> {
+    crate::sources::url_hygiene::extract_https_urls(subject)
+        .iter()
+        .any(|u| crate::sources::url_hygiene::is_x_status_url(u))
+        .then_some(LINKEDIN_X_SOURCE_NOTE)
+}
+
 struct DraftLoadCtx<'a> {
     router: &'a FailoverRouter,
     topic: &'a str,
@@ -957,7 +967,7 @@ pub async fn build_grounded_draft_with_cite(
             tools,
             brief_has_cite,
             session_dir: session_dir.as_ref(),
-            extra_pack_note: None,
+            extra_pack_note: linkedin_x_source_note(&operator_brief),
         },
         topic.trim(),
     )
@@ -1038,12 +1048,42 @@ async fn finalize_draft_link_options(
     }
     let filtered_refill =
         crate::sources::corpus_propose::filter_pack_urls_for_subject(refill_pool, subject);
-    crate::sources::publisher_url::finalize_reachable_link_options_from_pool(
-        &body,
-        link_options,
-        &filtered_refill,
-    )
-    .await
+    let (body, mut link_options) =
+        crate::sources::publisher_url::finalize_reachable_link_options_from_pool(
+            &body,
+            link_options,
+            &filtered_refill,
+        )
+        .await;
+    let x_cite = prefer_cite.is_some_and(crate::sources::url_hygiene::is_x_status_url)
+        || link_options
+            .first()
+            .is_some_and(|u| crate::sources::url_hygiene::is_x_status_url(u));
+    if x_cite {
+        let mut pool = filtered_pack.clone();
+        pool.extend(filtered_refill.iter().cloned());
+        crate::sources::draft_url::demote_x_status_links_for_linkedin(&mut link_options, &pool);
+        let body = relink_linkedin_primary(body, &link_options);
+        return (body, link_options);
+    }
+    (body, link_options)
+}
+
+/// Point the in-post cite at Link 1 unless Link 1 is an X status (then clear it).
+fn relink_linkedin_primary(body: String, link_options: &[String]) -> String {
+    let primary = link_options
+        .first()
+        .filter(|u| !crate::sources::url_hygiene::is_x_status_url(u))
+        .map_or("", String::as_str);
+    let current = crate::sources::draft_url::extract_in_post_url(&body);
+    if current
+        .as_deref()
+        .is_some_and(crate::sources::url_hygiene::is_x_status_url)
+        || current.is_none()
+    {
+        return crate::sources::draft_url::set_single_in_post_url(&body, primary);
+    }
+    body
 }
 
 /// Writer-only draft with a pre-filled Interchouette `ResearchPack` (skips LOAD / SERP).
@@ -1076,7 +1116,7 @@ pub async fn build_grounded_draft_from_pack(
             tools,
             brief_has_cite,
             session_dir: session_dir.as_ref(),
-            extra_pack_note: None,
+            extra_pack_note: linkedin_x_source_note(subject),
         },
         &paste_subject,
     )

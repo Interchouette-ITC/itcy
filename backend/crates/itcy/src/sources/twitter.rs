@@ -581,12 +581,20 @@ fn tweet_text_with_expanded_urls(tw: &serde_json::Value) -> Option<String> {
     let mut extras: Vec<String> = Vec::new();
     if let Some(urls) = tw.pointer("/entities/urls").and_then(|v| v.as_array()) {
         for u in urls {
-            let expanded = u
-                .get("expanded_url")
-                .or_else(|| u.get("unwound_url"))
+            // Prefer the unwound destination (after redirects) when it is a real page.
+            let unwound = u
+                .get("unwound_url")
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .trim();
+            let expanded = if unwound.starts_with("http") {
+                unwound
+            } else {
+                u.get("expanded_url")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+            };
             if expanded.is_empty() {
                 continue;
             }
@@ -705,5 +713,28 @@ mod tests {
             hit.detail
         );
         assert!(!hit.detail.contains("t.co/abc123"), "{}", hit.detail);
+    }
+
+    #[test]
+    fn hit_from_tweet_prefers_unwound_url_over_expanded() {
+        let tw = serde_json::json!({
+            "id": "98",
+            "text": "Read https://t.co/xyz",
+            "entities": {
+                "urls": [{
+                    "url": "https://t.co/xyz",
+                    "expanded_url": "https://bit.ly/short",
+                    "unwound_url": "https://forloop.co.uk/blog/writing-dotnet-clr-profilers-in-rust"
+                }]
+            }
+        });
+        let hit = hit_from_tweet(&tw, "twitter").unwrap();
+        assert!(
+            hit.detail
+                .contains("https://forloop.co.uk/blog/writing-dotnet-clr-profilers-in-rust"),
+            "{}",
+            hit.detail
+        );
+        assert!(!hit.detail.contains("bit.ly"), "{}", hit.detail);
     }
 }

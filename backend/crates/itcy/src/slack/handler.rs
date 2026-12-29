@@ -1309,6 +1309,12 @@ Status: **published**.",
                     next = crate::slack::saved::next_slash_hints(draft_id, status::OPEN),
                 )
             }
+            UrlChoice::Url(new_url) if crate::sources::url_hygiene::is_x_status_url(&new_url) => {
+                // LinkedIn drafts never link an X status; the article it links is the cite.
+                format!(
+                    "`{new_url}` is an X status URL; a LinkedIn draft cannot link a tweet. Pick the article it links, or paste that article URL."
+                )
+            }
             UrlChoice::Url(new_url) => {
                 // Operator override: neither URL changes nor acceptance probe this cite.
                 info!(

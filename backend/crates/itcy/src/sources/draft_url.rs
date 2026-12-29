@@ -102,6 +102,59 @@ pub fn extract_in_post_url(body: &str) -> Option<String> {
     None
 }
 
+/// `LinkedIn` drafts must never default to an X/Twitter status URL.
+///
+/// When the source is an X post, the article it links (expanded / unwound URL, already in
+/// the pack) is the right `LinkedIn` cite. Moves X status URLs after every publisher URL,
+/// and when a kept publisher is a bare host root, swaps in a deeper path on the same host
+/// from `pool` (e.g. `https://example.com` -> `https://example.com/blog/article`).
+/// X status URLs stay listed as non-default options.
+pub fn demote_x_status_links_for_linkedin(options: &mut Vec<String>, pool: &[String]) {
+    use crate::sources::url_hygiene::{is_x_status_url, same_publisher_domain, scrub_https_url};
+    let publishers_in_pool: Vec<String> = pool
+        .iter()
+        .map(|u| scrub_https_url(u))
+        .filter(|u| {
+            u.starts_with("https://")
+                && !is_x_status_url(u)
+                && !crate::sources::url_hygiene::is_junk_or_search_url(u)
+        })
+        .collect();
+    let has_publisher =
+        options.iter().any(|u| !is_x_status_url(u)) || !publishers_in_pool.is_empty();
+    if !has_publisher {
+        return;
+    }
+    if !options.iter().any(|u| !is_x_status_url(u)) {
+        // Only X statuses listed: bring the first publisher from the pool to the front.
+        if let Some(p) = publishers_in_pool.first() {
+            options.insert(0, p.clone());
+        }
+    }
+    for opt in options.iter_mut() {
+        if is_x_status_url(opt) || !is_bare_host_root(opt) {
+            continue;
+        }
+        if let Some(deeper) = publishers_in_pool
+            .iter()
+            .find(|p| same_publisher_domain(p, opt) && !is_bare_host_root(p))
+        {
+            *opt = deeper.clone();
+        }
+    }
+    let (publishers, statuses): (Vec<String>, Vec<String>) =
+        options.drain(..).partition(|u| !is_x_status_url(u));
+    options.extend(publishers);
+    options.extend(statuses);
+    options.truncate(crate::sources::publisher_url::LINK_OPTIONS_CAP);
+}
+
+fn is_bare_host_root(url: &str) -> bool {
+    url.split_once("//")
+        .map(|(_, rest)| rest.trim_end_matches('/'))
+        .is_some_and(|rest| !rest.contains('/'))
+}
+
 /// Move `url` to index 0 of `options` (insert if missing). Caps at [`LINK_OPTIONS_CAP`].
 pub fn promote_link_option(options: &mut Vec<String>, url: &str) {
     let url = crate::sources::url_hygiene::scrub_https_url(url);
@@ -664,5 +717,60 @@ https://huggingface.co/Fortytwo-Network/Strand-Rust-Coder-14B-v1-GGUF
             out.contains("See. Next point.") || out.contains("See . Next point."),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn linkedin_links_demote_x_status_and_prefer_article_over_host_root() {
+        // DRAFT-20261228-000422: Link 1 was the X status, Link 2 the bare publisher host.
+        let mut opts = vec![
+            "https://x.com/forloop/status/2137470283334451468".to_string(),
+            "https://forloop.co.uk".to_string(),
+        ];
+        let pool = vec![
+            "https://x.com/forloop/status/2137470283334451468".to_string(),
+            "https://forloop.co.uk".to_string(),
+            "https://forloop.co.uk/blog/writing-dotnet-clr-profilers-in-rust".to_string(),
+        ];
+        demote_x_status_links_for_linkedin(&mut opts, &pool);
+        assert_eq!(
+            opts,
+            vec![
+                "https://forloop.co.uk/blog/writing-dotnet-clr-profilers-in-rust".to_string(),
+                "https://x.com/forloop/status/2137470283334451468".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn linkedin_links_pull_publisher_from_pool_when_only_x_statuses() {
+        let mut opts = vec!["https://twitter.com/someone/status/2137470283334451468".to_string()];
+        let pool = vec![
+            "https://twitter.com/someone/status/2137470283334451468".to_string(),
+            "https://forloop.co.uk/blog/post".to_string(),
+        ];
+        demote_x_status_links_for_linkedin(&mut opts, &pool);
+        assert_eq!(opts[0], "https://forloop.co.uk/blog/post");
+        assert_eq!(
+            opts[1],
+            "https://twitter.com/someone/status/2137470283334451468"
+        );
+    }
+
+    #[test]
+    fn linkedin_links_keep_x_status_when_no_publisher_exists() {
+        let mut opts = vec!["https://x.com/someone/status/1".to_string()];
+        demote_x_status_links_for_linkedin(&mut opts, &[]);
+        assert_eq!(opts, vec!["https://x.com/someone/status/1".to_string()]);
+    }
+
+    #[test]
+    fn linkedin_links_unchanged_without_x_status_first() {
+        let mut opts = vec![
+            "https://forloop.co.uk/blog/post".to_string(),
+            "https://rust-lang.org/a".to_string(),
+        ];
+        let before = opts.clone();
+        demote_x_status_links_for_linkedin(&mut opts, &[]);
+        assert_eq!(opts, before);
     }
 }
