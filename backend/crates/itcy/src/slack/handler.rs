@@ -2019,6 +2019,88 @@ mod tests {
         assert!(text.contains("XREPLY-20260825-000001"), "{text}");
     }
 
+    #[tokio::test]
+    async fn list_saved_reply_shows_only_work_in_progress() {
+        use crate::bat::store::status;
+
+        let llm = Arc::new(CountingLlm {
+            calls: AtomicUsize::new(0),
+            reply: "UNUSED".into(),
+        });
+        let rt = test_runtime(llm);
+        let store = DraftStore::open(&rt.config.state_db_path).expect("store");
+        let rows = [
+            ("DRAFT-20261229-000101", status::OPEN),
+            ("DRAFT-20261229-000102", status::ACCEPTED),
+            ("DRAFT-20261229-000103", status::ACCEPTED),
+            ("DRAFT-20261229-000104", status::PUBLISHED),
+            ("DRAFT-20261229-000105", "deleted"),
+            ("TWEET-20261229-000101", status::OPEN),
+            ("TWEET-20261229-000102", status::ACCEPTED),
+            ("TWEET-20261229-000103", status::PUBLISHED),
+            ("CREPLY-20261229-000102", status::PUBLISHED),
+            ("XREPLY-20261229-000101", status::PUBLISHED),
+        ];
+        for (id, st) in rows {
+            let mut row = stored_from_payload(DraftPayload {
+                draft_id: id.into(),
+                subject: format!("subject {id}"),
+                body: "body".into(),
+                model: "test".into(),
+                tokens_in: 1,
+                tokens_out: 1,
+                sources: Vec::new(),
+                link_options: Vec::new(),
+                research_pack: String::new(),
+            });
+            row.status = st.into();
+            store.upsert(&row).expect("upsert list row");
+        }
+        let audit =
+            crate::publish::PublishAuditStore::open(&rt.config.state_db_path).expect("audit");
+        for post in ["POST-20261229-000103", "XPOST-20261229-000102"] {
+            audit
+                .insert(&crate::publish::PublishAuditWrite {
+                    draft_id: Some(post.into()),
+                    pubs_pr_number: Some(1),
+                    mode: crate::publish::PublishMode::Playground,
+                    status: "ok",
+                    linkedin_urn: None,
+                    linkedin_url: None,
+                    error: None,
+                    body: "body".into(),
+                    detail: "shipped".into(),
+                })
+                .expect("audit insert");
+        }
+        let text = rt.list_saved_reply().await;
+        drop(rt);
+        for id in [
+            "DRAFT-20261229-000101",
+            "DRAFT-20261229-000102",
+            "TWEET-20261229-000101",
+        ] {
+            assert!(text.contains(id), "missing {id}: {text}");
+        }
+        for hidden in [
+            "20261229-000103",
+            "20261229-000104",
+            "20261229-000105",
+            "TWEET-20261229-000102",
+            "XPOST-20261229-000102",
+            "CREPLY-20261229-000102",
+            "XREPLY-20261229-000101",
+            ":clipboard: Posts",
+            ":clipboard: X posts",
+            "Shipped LinkedIn replies",
+            "Shipped X replies",
+            "`published`",
+            "`deleted`",
+        ] {
+            assert!(!text.contains(hidden), "unexpected {hidden}: {text}");
+        }
+    }
+
     #[test]
     fn linkedin_accept_slack_shows_post_pr_only() {
         let fork = BatSubmitResult {

@@ -3,13 +3,14 @@
 
 //! List / show / delete saved DRAFT- and TWEET- rows; re-post DIGEST- to `#daily-digest`.
 //!
-//! After BAT ship, rows stay as `published`. `/list` shows them under Posts / X posts
-//! (display ids `POST-…` / `XPOST-…`). `/show` accepts DRAFT/TWEET/POST/XPOST.
+//! After BAT ship, rows stay as `published`. `/list` shows only work in progress:
+//! `open` drafts, tweets and replies, plus `accepted` rows that are not yet shipped.
+//! `/show` accepts DRAFT/TWEET/POST/XPOST.
 //!
 //! An `accepted` row whose publication PR merged stays `accepted` when the ship step
-//! failed or was recovered outside the BAT path. `/list` treats such a row as shipped
+//! failed or was recovered outside the BAT path. `/list` hides such a row as shipped
 //! when the promoted POST / XPOST exists on the publications branch (or the publish
-//! audit has an `ok` ship), so it moves from Drafts / Tweets to Posts / X posts.
+//! audit has an `ok` ship). Published, deleted and failed rows are not listed.
 
 use crate::bat::github::{BatGithubConfig, ClosePrOutcome, GithubClient, github_owner_from_pr_url};
 use crate::bat::store::{DraftStore, StoredDraft, status};
@@ -22,18 +23,11 @@ use tracing::{info, warn};
 impl SlackRuntime {
     pub(crate) async fn list_saved_reply(&self) -> String {
         let shipped = self.shipped_accepted_ids().await;
-        let drafts = self.list_saved_section("DRAFT-", false, "Drafts", &shipped);
-        let posts = self.list_saved_section("DRAFT-", true, "Posts", &shipped);
-        let tweets = self.list_saved_section("TWEET-", false, "Tweets", &shipped);
-        let xposts = self.list_saved_section("TWEET-", true, "X posts", &shipped);
-        let creplies = self.list_saved_section("CREPLY-", false, "LinkedIn replies", &shipped);
-        let xreplies = self.list_saved_section("XREPLY-", false, "X replies", &shipped);
-        let shipped_c =
-            self.list_saved_section("CREPLY-", true, "Shipped LinkedIn replies", &shipped);
-        let shipped_x = self.list_saved_section("XREPLY-", true, "Shipped X replies", &shipped);
-        format!(
-            "{drafts}\n\n{posts}\n\n{tweets}\n\n{xposts}\n\n{creplies}\n\n{xreplies}\n\n{shipped_c}\n\n{shipped_x}"
-        )
+        let drafts = self.list_saved_section("DRAFT-", "Drafts", &shipped);
+        let tweets = self.list_saved_section("TWEET-", "Tweets", &shipped);
+        let creplies = self.list_saved_section("CREPLY-", "LinkedIn replies", &shipped);
+        let xreplies = self.list_saved_section("XREPLY-", "X replies", &shipped);
+        format!("{drafts}\n\n{tweets}\n\n{creplies}\n\n{xreplies}")
     }
 
     /// `accepted` DRAFT / TWEET ids that were already promoted to publications.
@@ -110,7 +104,6 @@ impl SlackRuntime {
     fn list_saved_section(
         &self,
         prefix: &str,
-        published_only: bool,
         title: &str,
         shipped: &std::collections::HashSet<String>,
     ) -> String {
@@ -118,38 +111,17 @@ impl SlackRuntime {
             Ok(s) => s,
             Err(e) => return format!("Could not open store: {e}"),
         };
-        let loaded = if published_only {
-            store
-                .list_published_by_id_prefix(prefix, 50)
-                .map(|mut rows| {
-                    if let Ok(open_rows) = store.list_by_id_prefix(prefix, 50) {
-                        rows.extend(
-                            open_rows
-                                .into_iter()
-                                .filter(|r| shipped.contains(&r.draft_id)),
-                        );
-                    }
-                    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                    rows
-                })
-        } else {
-            store.list_by_id_prefix(prefix, 50)
-        };
-        match loaded {
+        match store.list_by_id_prefix(prefix, 50) {
             Ok(rows) => {
                 let filtered: Vec<StoredDraft> = rows
                     .into_iter()
-                    .filter(|r| r.status != "deleted")
-                    .filter(|r| {
-                        let is_pub = r.status == status::PUBLISHED || shipped.contains(&r.draft_id);
-                        if published_only { is_pub } else { !is_pub }
-                    })
+                    .filter(|r| is_work_in_progress(r, shipped))
                     .take(30)
                     .collect();
                 if filtered.is_empty() {
                     format!("No saved {title}.")
                 } else {
-                    format_saved_list(title, &filtered, published_only, shipped)
+                    format_saved_list(title, &filtered)
                 }
             }
             Err(e) => format!("Could not list {title}: {e}"),
@@ -242,6 +214,12 @@ impl SlackRuntime {
             Err(e) => format!("Could not delete {kind}: {e}"),
         }
     }
+}
+
+/// Work in progress: `open` rows, and `accepted` rows whose publication is not yet shipped.
+fn is_work_in_progress(row: &StoredDraft, shipped: &std::collections::HashSet<String>) -> bool {
+    row.status == status::OPEN
+        || (row.status == status::ACCEPTED && !shipped.contains(&row.draft_id))
 }
 
 /// Publications artefact id for a stored `DRAFT-` / `TWEET-` row (`POST-` / `XPOST-`).
@@ -453,33 +431,16 @@ fn status_emoji(st: &str) -> &'static str {
     }
 }
 
-fn format_saved_list(
-    title: &str,
-    rows: &[StoredDraft],
-    as_posts: bool,
-    shipped: &std::collections::HashSet<String>,
-) -> String {
+fn format_saved_list(title: &str, rows: &[StoredDraft]) -> String {
     let mut out = format!(":clipboard: {title} ({n}, newest first):\n", n = rows.len());
     for row in rows {
         let subj = clip_list_subject(&row.subject);
-        let shown_published = as_posts && shipped.contains(&row.draft_id);
-        let shown_status = if shown_published {
-            status::PUBLISHED
-        } else {
-            row.status.as_str()
-        };
-        let id = if shown_published {
-            promoted_artefact_id(&row.draft_id)
-        } else if as_posts {
-            operator_display_id(row)
-        } else {
-            row.draft_id.clone()
-        };
         let _ = writeln!(
             out,
             "`{id}` {semoji} `{st}` - {subj}",
-            semoji = status_emoji(shown_status),
-            st = shown_status,
+            id = row.draft_id,
+            semoji = status_emoji(&row.status),
+            st = row.status,
         );
     }
     let _ = write!(
@@ -701,24 +662,32 @@ mod tests {
     }
 
     #[test]
-    fn shipped_accepted_rows_list_as_posts_not_drafts() {
+    fn list_keeps_open_and_unshipped_accepted_rows_only() {
         let shipped: std::collections::HashSet<String> =
             std::iter::once("DRAFT-20261102-000268".to_string()).collect();
         let rows = vec![
             list_row("DRAFT-20261102-000268", status::ACCEPTED),
             list_row("DRAFT-20261225-000411", status::PUBLISHED),
+            list_row("DRAFT-20261225-000414", status::ACCEPTED),
+            list_row("DRAFT-20261229-000001", status::OPEN),
+            list_row("DRAFT-20261022-000248", "deleted"),
+            list_row("DRAFT-20261229-000002", status::FAILED),
         ];
-        let posts = format_saved_list("Posts", &rows, true, &shipped);
-        assert!(posts.contains("`POST-20261102-000268`"), "{posts}");
-        assert!(posts.contains("`published`"), "{posts}");
-        assert!(!posts.contains("`accepted`"), "{posts}");
-        let waiting = vec![list_row("DRAFT-20261225-000414", status::ACCEPTED)];
-        let drafts = format_saved_list("Drafts", &waiting, false, &shipped);
+        let kept: Vec<StoredDraft> = rows
+            .into_iter()
+            .filter(|r| is_work_in_progress(r, &shipped))
+            .collect();
+        let ids: Vec<&str> = kept.iter().map(|r| r.draft_id.as_str()).collect();
+        assert_eq!(ids, vec!["DRAFT-20261225-000414", "DRAFT-20261229-000001"]);
+        let drafts = format_saved_list("Drafts", &kept);
         assert!(
-            drafts.contains("`DRAFT-20261225-000414` :")
-                || drafts.contains("`DRAFT-20261225-000414`"),
+            drafts.contains("`DRAFT-20261225-000414`") && drafts.contains("`accepted`"),
             "{drafts}"
         );
-        assert!(drafts.contains("`accepted`"), "{drafts}");
+        assert!(
+            drafts.contains("`DRAFT-20261229-000001`") && drafts.contains("`open`"),
+            "{drafts}"
+        );
+        assert!(!drafts.contains("`published`"), "{drafts}");
     }
 }

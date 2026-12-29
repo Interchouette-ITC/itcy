@@ -1198,7 +1198,7 @@ pub const fn help_text() -> &'static str {
      • `/rework <id>, use text` + body - replace saved text, no LLM (or long paste)\n\
      • `/change_url <Draft-ID|Tweet-ID> <0|1|2|3|4|5|https://…>` - set the link (`1`–`5` or URL); `0` = no link (not for replies)\n\
      • `/accept <Draft-ID|Tweet-ID|Reply-ID>` - BAT PR for DRAFT/TWEET; direct ship for CREPLY/XREPLY\n\
-     • `/list` - list drafts, tweets, replies, and shipped Posts / X posts\n\
+     • `/list` - list drafts, tweets and replies in progress (open or awaiting publication)\n\
      • `/show <Draft-ID|Post-ID|Tweet-ID|XPOST-ID|CREPLY-…|XREPLY-…|DIGEST-…>[, <ID>]` - show body/paste, or re-post a stored digest to `#daily-digest`\n\
      • `/delete <Draft-ID|Tweet-ID|CREPLY-…|XREPLY-…>[, <ID>]` - delete saved row(s) and close GitHub PRs if open\n\
      • `/retry_bat <Draft-ID|Tweet-ID|XPOST-ID>` - re-ship after BAT (missed webhook or X/LinkedIn ship failed)\n\

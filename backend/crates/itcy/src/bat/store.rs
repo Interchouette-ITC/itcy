@@ -295,31 +295,6 @@ impl DraftStore {
         Ok(out)
     }
 
-    /// Newest `published` rows for an id prefix (`/list` Posts / X posts sections).
-    ///
-    /// [`Self::list_by_id_prefix`] hides published rows, so shipped sections need this.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DraftStoreError`] on `SQLite` failure.
-    pub fn list_published_by_id_prefix(
-        &self,
-        prefix: &str,
-        limit: usize,
-    ) -> Result<Vec<StoredDraft>, DraftStoreError> {
-        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(30);
-        let like = format!("{prefix}%");
-        let mut stmt = self.conn.prepare(
-            "SELECT draft_id, subject, body, model, tokens_in, tokens_out,             sources_json, link_options_json, research_pack, status, created_at, updated_at,             fork_pr_number, fork_pr_url             FROM drafts WHERE draft_id LIKE ?1 AND status = 'published'             ORDER BY updated_at DESC LIMIT ?2",
-        )?;
-        let mut rows = stmt.query(params![like, cap])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(row_to_draft(row)?);
-        }
-        Ok(out)
-    }
-
     /// Subjects already used by in-flight or shipped `DRAFT-` / `TWEET-` rows (newest first).
     ///
     /// Used by bare `/propose_*` to skip corpus angles that already have a draft or tweet.
