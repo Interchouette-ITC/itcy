@@ -15,8 +15,9 @@ use crate::slack::api::{post_digest_channel, post_message, post_propose_batch};
 use crate::slack::chat::{build_runtime_reply, llm_unavailable_reply};
 use crate::slack::commands::{
     ChannelTextKind, OperatorCommand, SlashCommandOutcome, StatusSnapshot, classify_channel_text,
-    compose_operator_brief, find_draft_id_in_text, help_text, parse_slash_command,
-    slash_command_name, slash_immediate_ack, slash_reply_headline, status_text,
+    comma_split_subject_warning, compose_operator_brief, find_draft_id_in_text, help_text,
+    inline_comma_split_subject_warning, parse_slash_command, slash_command_name,
+    slash_immediate_ack, slash_reply_headline, status_text,
 };
 use crate::slack::events::ParsedEvent;
 use crate::slack::filter::is_channel_allowed;
@@ -249,7 +250,9 @@ impl SlackRuntime {
                 return self.dispatch_command(cmd).await;
             }
             ChannelTextKind::InlineSlash(Ok(cmd)) => {
-                let outcome = self.run_slash_command(cmd).await;
+                let outcome = self
+                    .run_slash_command(cmd, inline_comma_split_subject_warning(text))
+                    .await;
                 return match outcome.ack {
                     Some(ack) => format!("{ack}\n\n{}", outcome.reply),
                     None => outcome.reply,
@@ -285,8 +288,9 @@ impl SlackRuntime {
     async fn handle_operator_slash_inner(&self, command: &str, text: &str) -> SlashCommandOutcome {
         crate::sources::rag::log_pipeline_banner("inject slash");
         info!(command = %command, text = %text.chars().take(200).collect::<String>(), "inject: slash command");
+        let warning = comma_split_subject_warning(command, text);
         match parse_slash_command(command, text) {
-            Ok(cmd) => self.run_slash_command(cmd).await,
+            Ok(cmd) => self.run_slash_command(cmd, warning).await,
             Err(e) => SlashCommandOutcome {
                 ack: None,
                 reply: e,
@@ -294,9 +298,13 @@ impl SlackRuntime {
         }
     }
 
-    async fn run_slash_command(&self, cmd: OperatorCommand) -> SlashCommandOutcome {
+    async fn run_slash_command(
+        &self,
+        cmd: OperatorCommand,
+        warning: Option<String>,
+    ) -> SlashCommandOutcome {
         let name = slash_command_name(&cmd);
-        let ack = slash_immediate_ack(&cmd);
+        let ack = append_ack_warning(slash_immediate_ack(&cmd), warning.as_deref());
         let reply = self.dispatch_command(cmd).await;
         info!(
             command = %name,
@@ -325,13 +333,20 @@ impl SlackRuntime {
                 return;
             }
         };
-        self.run_parsed_slash_in_channel(channel_id, cmd).await;
+        let warning = comma_split_subject_warning(command, text);
+        self.run_parsed_slash_in_channel(channel_id, cmd, warning)
+            .await;
     }
 
     /// Ack + dispatch + final reply for an already-parsed operator command.
-    async fn run_parsed_slash_in_channel(&self, channel_id: &str, cmd: OperatorCommand) {
+    async fn run_parsed_slash_in_channel(
+        &self,
+        channel_id: &str,
+        cmd: OperatorCommand,
+        warning: Option<String>,
+    ) {
         let name = slash_command_name(&cmd);
-        if let Some(ack) = slash_immediate_ack(&cmd)
+        if let Some(ack) = append_ack_warning(slash_immediate_ack(&cmd), warning.as_deref())
             && let Err(e) = post_message(&self.config.bot_token, channel_id, &ack).await
         {
             error!(error = %e, "slack slash ack post failed");
@@ -442,7 +457,9 @@ impl SlackRuntime {
                             command = %slash_command_name(&cmd),
                             "slack: inline slash from channel text"
                         );
-                        self.run_parsed_slash_in_channel(&channel_id, cmd).await;
+                        let warning = inline_comma_split_subject_warning(&text);
+                        self.run_parsed_slash_in_channel(&channel_id, cmd, warning)
+                            .await;
                         return;
                     }
                     ChannelTextKind::InlineSlash(Err(usage)) => {
@@ -1695,6 +1712,15 @@ fn paste_block_for_draft(db_path: &std::path::Path, draft_id: &str) -> String {
         return String::new();
     };
     linkedin_manual_paste_message(&row.body, &row.model, row.tokens_in, row.tokens_out)
+}
+
+fn append_ack_warning(ack: Option<String>, warning: Option<&str>) -> Option<String> {
+    match (ack, warning) {
+        (Some(a), Some(w)) => Some(format!("{a}\n{w}")),
+        (Some(a), None) => Some(a),
+        (None, Some(w)) => Some(w.to_string()),
+        (None, None) => None,
+    }
 }
 
 #[cfg(test)]
