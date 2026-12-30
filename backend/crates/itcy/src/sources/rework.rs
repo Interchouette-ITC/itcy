@@ -149,32 +149,38 @@ async fn rework_draft_instruction(
     // Hard keywords like cite/quote: replace / is-handle must land in code.
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
-        let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
-            &prior,
-            &edited,
-            instructions,
-        );
-        if !missing.is_empty() {
-            return Err(ReworkError::Operator(format!(
-                "could not apply replace/handle edits: {}",
-                missing.join("; ")
-            )));
+        let remove_only_noop = edited == prior
+            && crate::sources::draft_footer::extract_rework_replaces(instructions).is_empty()
+            && crate::sources::draft_footer::extract_rework_handle_maps(instructions).is_empty()
+            && crate::sources::draft_footer::extract_rework_add_handles(instructions).is_empty();
+        if !remove_only_noop {
+            let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
+                &prior,
+                &edited,
+                instructions,
+            );
+            if !missing.is_empty() {
+                return Err(ReworkError::Operator(format!(
+                    "could not apply replace/handle edits: {}",
+                    missing.join("; ")
+                )));
+            }
+            let out = apply_draft_replacement(stored, &edited, handles, current_url, instructions)
+                .await?;
+            let after = crate::sources::draft_footer::draft_prose_for_rework(&out.body);
+            let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
+                &prior,
+                &after,
+                instructions,
+            );
+            if !missing.is_empty() {
+                return Err(ReworkError::Operator(format!(
+                    "could not apply replace/handle edits: {}",
+                    missing.join("; ")
+                )));
+            }
+            return Ok(out);
         }
-        let out =
-            apply_draft_replacement(stored, &edited, handles, current_url, instructions).await?;
-        let after = crate::sources::draft_footer::draft_prose_for_rework(&out.body);
-        let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
-            &prior,
-            &after,
-            instructions,
-        );
-        if !missing.is_empty() {
-            return Err(ReworkError::Operator(format!(
-                "could not apply replace/handle edits: {}",
-                missing.join("; ")
-            )));
-        }
-        return Ok(out);
     }
     let mut out = rework_stored_draft_llm(
         router,
@@ -395,6 +401,22 @@ fn scrub_rework_draft_writer_body(body: &str, instructions: &str) -> Result<Stri
 }
 
 /// Pick Link options, lock in-post cite, probe/refill, re-aerate orphan mascot glyphs.
+/// Rework must never drop or switch the draft's already-selected link.
+fn preserve_selected_draft_link(
+    mut body: String,
+    mut link_options: Vec<String>,
+    current_url: Option<&str>,
+) -> (String, Vec<String>) {
+    if let Some(locked) = current_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !crate::sources::url_hygiene::is_x_status_url(u))
+    {
+        promote_link_option(&mut link_options, locked);
+        body = set_single_in_post_url(&body, locked);
+    }
+    (body, link_options)
+}
+
 async fn attach_rework_draft_links(
     mut body: String,
     pack_urls: &[String],
@@ -426,7 +448,8 @@ async fn attach_rework_draft_links(
             pack_urls,
         )
         .await;
-    let (mut body, mut link_options) = (body, link_options);
+    let (mut body, mut link_options) =
+        preserve_selected_draft_link(body, link_options, current_url.as_deref());
     if link_options
         .first()
         .is_some_and(|u| crate::sources::url_hygiene::is_x_status_url(u))
@@ -495,6 +518,7 @@ async fn apply_draft_replacement(
             &pack_urls,
         )
         .await;
+    (body, link_options) = preserve_selected_draft_link(body, link_options, current_url.as_deref());
     if extract_in_post_url(&body)
         .as_deref()
         .is_some_and(crate::sources::url_hygiene::is_x_status_url)
@@ -867,31 +891,38 @@ async fn rework_tweet_instruction(
     reject_unparsed_rework_replace(instructions)?;
     if crate::sources::draft_footer::rework_instructions_are_keyword_edits_only(instructions) {
         let edited = crate::sources::draft_footer::apply_rework_keyword_edits(&prior, instructions);
-        let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
-            &prior,
-            &edited,
-            instructions,
-        );
-        if !missing.is_empty() {
-            return Err(ReworkError::Operator(format!(
-                "could not apply replace/handle edits: {}",
-                missing.join("; ")
-            )));
+        let remove_only_noop = edited == prior
+            && crate::sources::draft_footer::extract_rework_replaces(instructions).is_empty()
+            && crate::sources::draft_footer::extract_rework_handle_maps(instructions).is_empty()
+            && crate::sources::draft_footer::extract_rework_add_handles(instructions).is_empty();
+        if !remove_only_noop {
+            let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
+                &prior,
+                &edited,
+                instructions,
+            );
+            if !missing.is_empty() {
+                return Err(ReworkError::Operator(format!(
+                    "could not apply replace/handle edits: {}",
+                    missing.join("; ")
+                )));
+            }
+            let out =
+                apply_tweet_replacement(stored, &edited, handles, current, farce, instructions);
+            let after = crate::publish::tweet_text_for_api(&out.body);
+            let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
+                &prior,
+                &after,
+                instructions,
+            );
+            if !missing.is_empty() {
+                return Err(ReworkError::Operator(format!(
+                    "could not apply replace/handle edits: {}",
+                    missing.join("; ")
+                )));
+            }
+            return Ok(out);
         }
-        let out = apply_tweet_replacement(stored, &edited, handles, current, farce, instructions);
-        let after = crate::publish::tweet_text_for_api(&out.body);
-        let missing = crate::sources::draft_footer::missing_rework_replace_outcomes(
-            &prior,
-            &after,
-            instructions,
-        );
-        if !missing.is_empty() {
-            return Err(ReworkError::Operator(format!(
-                "could not apply replace/handle edits: {}",
-                missing.join("; ")
-            )));
-        }
-        return Ok(out);
     }
     let llm_args = TweetReworkLlmArgs {
         stored,
@@ -1537,5 +1568,23 @@ mod keyword_disclosure_tests {
             "must not invent operator/rework-replace zeros: {out}"
         );
         assert_eq!(out.matches(DISCLOSURE_PREFIX).count(), 1);
+    }
+
+    #[test]
+    fn preserve_selected_draft_link_keeps_locked_url_as_option_1() {
+        let locked = "https://example.org/selected-article";
+        let other = "https://github.com/org/repo";
+        let body = format!("Updated prose.\n\n{other}");
+        let (out_body, out_opts) =
+            super::preserve_selected_draft_link(body, vec![other.into()], Some(locked));
+        assert_eq!(out_opts.first().map(String::as_str), Some(locked));
+        assert!(
+            out_body.contains(locked),
+            "locked url must be in body: {out_body}"
+        );
+        assert!(
+            !out_body.contains(other),
+            "other url must not replace locked: {out_body}"
+        );
     }
 }
