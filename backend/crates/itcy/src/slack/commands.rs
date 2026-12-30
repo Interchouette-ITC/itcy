@@ -589,7 +589,7 @@ fn split_draft_about_subject_instructions_checked(text: &str) -> (String, String
     if let Some((left, right)) = t.split_once(',') {
         let subject = left.trim().to_string();
         let instructions = right.trim().to_string();
-        let comma_truncated = instructions.contains(',');
+        let comma_truncated = instructions.trim_end_matches([',', ' ']).contains(',');
         (subject, instructions, comma_truncated)
     } else {
         (t.to_string(), String::new(), false)
@@ -2751,7 +2751,7 @@ Amp commentary here.\n\n\
     fn comma_split_warning_fires_only_when_subject_cut_with_extra_commas() {
         let warned = comma_split_subject_warning(
             "/draft_about",
-            "Arbor, a Rust graph tool, highlight speed, cite https://example.com/arbor",
+            "Arbor, a Rust graph tool, highlight speed, cite https://docs.rs/arbor",
         );
         assert!(
             warned
@@ -2763,7 +2763,7 @@ Amp commentary here.\n\n\
         assert!(
             comma_split_subject_warning(
                 "/draft_about",
-                "Arbor, a Rust graph tool | highlight speed, mention @foo, cite https://example.com/arbor",
+                "Arbor, a Rust graph tool | highlight speed, mention @foo, cite https://docs.rs/arbor",
             )
             .is_none(),
             "pipe separator must not warn"
@@ -2771,7 +2771,7 @@ Amp commentary here.\n\n\
         assert!(
             comma_split_subject_warning(
                 "/tweet_about",
-                "Arbor, a Rust graph tool -- highlight speed, mention @foo, cite https://example.com/arbor",
+                "Arbor, a Rust graph tool -- highlight speed, mention @foo, cite https://docs.rs/arbor",
             )
             .is_none(),
             "double-dash separator must not warn"
@@ -2779,13 +2779,13 @@ Amp commentary here.\n\n\
         assert!(
             comma_split_subject_warning(
                 "/draft_about",
-                "Arbor Rust tool, highlight speed, cite https://example.com/arbor",
+                "Arbor Rust tool, highlight speed, cite https://docs.rs/arbor",
             )
             .is_none(),
             "single instruction clause before cite must not warn"
         );
         let inline = inline_comma_split_subject_warning(
-            "/tweet_about Arbor, graph tool, highlight speed, cite https://example.com/arbor",
+            "/tweet_about Arbor, graph tool, highlight speed, cite https://docs.rs/arbor",
         );
         assert!(inline.is_some(), "inline slash must also warn");
     }

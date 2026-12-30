@@ -1714,6 +1714,15 @@ fn paste_block_for_draft(db_path: &std::path::Path, draft_id: &str) -> String {
     linkedin_manual_paste_message(&row.body, &row.model, row.tokens_in, row.tokens_out)
 }
 
+fn append_ack_warning(ack: Option<String>, warning: Option<&str>) -> Option<String> {
+    match (ack, warning) {
+        (Some(a), Some(w)) => Some(format!("{a}\n{w}")),
+        (Some(a), None) => Some(a),
+        (None, Some(w)) => Some(w.to_string()),
+        (None, None) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_linkedin_accept_slack, looks_like_draft_status_ask};
@@ -2434,14 +2443,5 @@ Written by AI - ITCy - model test - tokens in:1 out:1"
             "unreadable state db must use fallback id: {id}"
         );
         drop(broken);
-    }
-}
-
-fn append_ack_warning(ack: Option<String>, warning: Option<&str>) -> Option<String> {
-    match (ack, warning) {
-        (Some(a), Some(w)) => Some(format!("{a}\n{w}")),
-        (Some(a), None) => Some(a),
-        (None, Some(w)) => Some(w.to_string()),
-        (None, None) => None,
     }
 }
