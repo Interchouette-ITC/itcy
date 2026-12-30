@@ -453,6 +453,42 @@ pub fn draft_about_missing_operator_source(brief: &str) -> bool {
     brief_has_unusable_operator_url(brief)
 }
 
+/// Like [`draft_about_missing_operator_source`] for `LinkedIn` drafts, which also accept
+/// `LinkedIn` post URLs (`/posts/…`, `/feed/update/…`) as an operator cite.
+#[must_use]
+pub fn linkedin_draft_missing_operator_source(brief: &str) -> bool {
+    let lower = brief.to_ascii_lowercase();
+    if lower.contains("<https://") || lower.contains("<http://") {
+        return true;
+    }
+    let https = extract_https_urls(brief);
+    let has_allowed_https = https
+        .iter()
+        .any(|u| crate::sources::url_hygiene::is_allowed_draft_cite(u));
+    if lower.contains("http://") {
+        return !has_allowed_https;
+    }
+    !https.is_empty() && !has_allowed_https
+}
+
+/// Like [`extract_brief_cite`] for `LinkedIn` drafts (also accepts `LinkedIn` post URLs).
+#[must_use]
+pub fn extract_draft_brief_cite(brief: &str) -> Option<String> {
+    if linkedin_draft_missing_operator_source(brief) {
+        return None;
+    }
+    let urls: Vec<String> = extract_https_urls(brief)
+        .into_iter()
+        .filter(|u| crate::sources::url_hygiene::is_allowed_draft_cite(u))
+        .collect();
+    if urls.len() > 1
+        && let Some(u) = urls.iter().find(|u| url_marked_as_cite(brief, u))
+    {
+        return Some(u.clone());
+    }
+    urls.into_iter().next()
+}
+
 fn brief_has_unusable_operator_url(brief: &str) -> bool {
     let lower = brief.to_ascii_lowercase();
     if lower.contains("<https://") || lower.contains("<http://") {

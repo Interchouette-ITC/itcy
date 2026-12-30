@@ -860,7 +860,7 @@ Try `/draft_about` with an explicit topic, or `/propose_draft N` from the digest
     async fn draft_reply(&self, topic: &str, instructions: &str, cite_url: Option<&str>) -> String {
         let operator_brief = compose_operator_brief(topic, instructions);
         if cite_url.is_none()
-            && crate::sources::tweet_footer::draft_about_missing_operator_source(&operator_brief)
+            && crate::sources::tweet_footer::linkedin_draft_missing_operator_source(&operator_brief)
         {
             return crate::sources::tweet_footer::NO_SOURCE_FOUND_SLACK.to_string();
         }

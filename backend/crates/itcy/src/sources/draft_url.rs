@@ -7,14 +7,14 @@
 //! operator listed multiple https URLs, each required URL is a bare line (primary last).
 //! Markdown links are stripped. There is no Sources list.
 
-use crate::sources::url_hygiene::is_linkedin_host;
+use crate::sources::url_hygiene::{is_linkedin_host, is_linkedin_post_url};
 
-/// True for a body line that is a non-LinkedIn `https://` publisher URL (host required).
+/// True for a body line that is an allowed `https://` in-post URL (publisher or `LinkedIn` post).
 #[must_use]
 pub fn is_in_post_https_line(line: &str) -> bool {
     let t = line.trim();
     t.starts_with("https://")
-        && !is_linkedin_host(t)
+        && (!is_linkedin_host(t) || is_linkedin_post_url(t))
         && crate::sources::url_hygiene::publisher_host(t).is_some()
 }
 
@@ -94,7 +94,7 @@ pub fn extract_in_post_url(body: &str) -> Option<String> {
     for line in head.lines().rev() {
         if let Some(u) = markdown_href(line)
             && u.starts_with("https://")
-            && !is_linkedin_host(&u)
+            && (!is_linkedin_host(&u) || is_linkedin_post_url(&u))
         {
             return Some(u);
         }
@@ -772,5 +772,14 @@ https://huggingface.co/Fortytwo-Network/Strand-Rust-Coder-14B-v1-GGUF
         let before = opts.clone();
         demote_x_status_links_for_linkedin(&mut opts, &[]);
         assert_eq!(opts, before);
+    }
+
+    #[test]
+    fn extract_in_post_url_recognizes_linkedin_post_url() {
+        let li = "https://www.linkedin.com/posts/rust-bytes-weekly_arbor-activity-7543835912183390208-ISYe";
+        let body = format!("Draft ID: DRAFT-1\n\nStrong Rust tool.\n\n{li}\n\nLink: 1");
+        assert_eq!(extract_in_post_url(&body).as_deref(), Some(li));
+        let profile = "Draft ID: DRAFT-1\n\nHi.\n\nhttps://www.linkedin.com/in/someone";
+        assert_eq!(extract_in_post_url(profile), None);
     }
 }

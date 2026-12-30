@@ -1441,9 +1441,9 @@ fn scrub_invented_urls(body: &str) -> String {
 fn resolve_draft_cite_url(forced: Option<&str>, subject: &str) -> Option<String> {
     forced
         .map(str::trim)
-        .filter(|u| !u.is_empty() && crate::sources::url_hygiene::is_allowed_tweet_cite(u))
+        .filter(|u| !u.is_empty() && crate::sources::url_hygiene::is_allowed_draft_cite(u))
         .map(str::to_string)
-        .or_else(|| crate::sources::tweet_footer::extract_brief_cite(subject))
+        .or_else(|| crate::sources::tweet_footer::extract_draft_brief_cite(subject))
 }
 
 /// Extra candidates for Link refill after probe drops empty shells / soft 404s.
