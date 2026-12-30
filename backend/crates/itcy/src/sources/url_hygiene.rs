@@ -25,6 +25,30 @@ pub fn is_linkedin_host(url: &str) -> bool {
     lower.contains("linkedin.com") || lower.contains("lnkd.in")
 }
 
+/// True for a `LinkedIn` post or feed update URL (`/posts/…` or `/feed/update/…`).
+///
+/// Rejects profiles (`/in/`), company pages (`/company/`), shorteners (`lnkd.in`), and auth walls.
+#[must_use]
+pub fn is_linkedin_post_url(url: &str) -> bool {
+    let t = url.trim();
+    if !t.starts_with("https://") {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    if !lower.contains("linkedin.com") || lower.contains("lnkd.in") {
+        return false;
+    }
+    if lower.contains("/in/")
+        || lower.contains("/company/")
+        || lower.contains("/login")
+        || lower.contains("/authwall")
+        || lower.contains("/checkpoint")
+    {
+        return false;
+    }
+    lower.contains("/posts/") || lower.contains("/feed/update/")
+}
+
 /// True for `LinkedIn` **Pulse** article URLs (`…/pulse/…` on linkedin.com).
 ///
 /// Clearnet `/ingest` only. Posts / activity stay on `/enrich` (Tor).
@@ -304,6 +328,12 @@ pub fn is_allowed_tweet_cite(url: &str) -> bool {
         return true;
     }
     !is_junk_or_search_url(t) && !is_linkedin_host(t)
+}
+
+/// True for URLs allowed as a `LinkedIn` draft cite (publisher URLs, X status, or `LinkedIn` post URLs).
+#[must_use]
+pub fn is_allowed_draft_cite(url: &str) -> bool {
+    is_allowed_tweet_cite(url) || is_linkedin_post_url(url)
 }
 
 /// Keep publisher pages and X status URLs for tweet cite options.
@@ -969,5 +999,21 @@ url=https://labs.sogeti.com/real-article\n";
             "https://itsfoss.com/news/rust-code-repo-ai-policy/",
             "https://itsfoss.com/news/rust-code-repo-ai-policy`"
         ));
+    }
+
+    #[test]
+    fn linkedin_post_url_allowed_for_draft_cite_not_tweet_cite() {
+        let post = "https://www.linkedin.com/posts/rust-bytes-weekly_arbor-activity-7543835912183390208-ISYe";
+        let feed = "https://www.linkedin.com/feed/update/urn:li:activity:7543835912183390208/";
+        assert!(is_linkedin_post_url(post));
+        assert!(is_linkedin_post_url(feed));
+        assert!(is_allowed_draft_cite(post));
+        assert!(is_allowed_draft_cite(feed));
+        assert!(!is_allowed_tweet_cite(post));
+        assert!(!is_linkedin_post_url("https://www.linkedin.com/in/someone"));
+        assert!(!is_linkedin_post_url(
+            "https://www.linkedin.com/company/rust-bytes-weekly/posts/"
+        ));
+        assert!(!is_linkedin_post_url("https://lnkd.in/abc"));
     }
 }

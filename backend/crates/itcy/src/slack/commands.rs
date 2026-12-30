@@ -718,7 +718,7 @@ fn https_token_end(from_https: &str) -> usize {
 fn first_allowed_https(text: &str) -> Option<String> {
     crate::sources::url_hygiene::extract_https_urls(text)
         .into_iter()
-        .find(|u| crate::sources::url_hygiene::is_allowed_tweet_cite(u))
+        .find(|u| crate::sources::url_hygiene::is_allowed_draft_cite(u))
 }
 
 fn collapse_ws(text: &str) -> String {
@@ -2744,6 +2744,23 @@ Amp commentary here.\n\n\
             ChannelTextKind::InlineSlash(Ok(OperatorCommand::Ingest {
                 url: "https://example.com/post".into(),
             }))
+        );
+    }
+
+    #[test]
+    fn draft_about_accepts_linkedin_post_url_as_cite() {
+        let li = "https://www.linkedin.com/posts/rust-bytes-weekly_arbor-activity-7543835912183390208-ISYe";
+        let (subj, instr) =
+            parse_draft_about_args(&format!("Arbor Rust tool | highlight graphs, cite {li}"));
+        assert_eq!(subj, "Arbor Rust tool");
+        assert!(
+            instr.contains(&format!("cite {li}")),
+            "must keep LinkedIn post cite: {instr}"
+        );
+        assert!(
+            !crate::sources::tweet_footer::linkedin_draft_missing_operator_source(
+                &compose_operator_brief(&subj, &instr)
+            )
         );
     }
 

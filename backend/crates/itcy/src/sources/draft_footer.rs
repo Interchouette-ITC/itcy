@@ -70,10 +70,18 @@ pub fn pick_link_options(pack_urls: &[String], body: &str) -> Vec<String> {
         scrub_https_url, should_replace_same_host_url, url_in_allowlist,
     };
 
-    let pack = filter_publisher_urls(pack_urls);
+    let mut pack = filter_publisher_urls(pack_urls);
+    for u in pack_urls {
+        if crate::sources::url_hygiene::is_linkedin_post_url(u) && !pack.iter().any(|x| x == u) {
+            pack.insert(0, u.clone());
+        }
+    }
     let body_urls: Vec<String> = extract_https_urls(body)
         .into_iter()
-        .filter(|u| !is_junk_or_search_url(u) && url_in_allowlist(u, &pack))
+        .filter(|u| {
+            (!is_junk_or_search_url(u) || crate::sources::url_hygiene::is_linkedin_post_url(u))
+                && url_in_allowlist(u, &pack)
+        })
         .collect();
     let mut out: Vec<String> = Vec::new();
     for u in body_urls.iter().chain(pack.iter()) {
@@ -3332,6 +3340,21 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
     fn rework_replace_shortcode_with_extra_prose_still_uses_writer() {
         let instr = r#"replace "old hook :owl:" to "new hook" and make it punchier"#;
         assert!(!rework_instructions_are_keyword_edits_only(instr));
+    }
+
+    #[test]
+    fn compose_draft_message_shows_link_1_for_linkedin_post_url() {
+        let li = "https://www.linkedin.com/posts/rust-bytes-weekly_arbor-activity-7543835912183390208-ISYe";
+        let body = format!("Strong Rust graph tool.\n\n{li}");
+        let composed = compose_draft_message(&body, "DRAFT-20261230-000431", &[li.into()]);
+        assert!(
+            composed.contains("Link: 1"),
+            "must show Link: 1, not Link: 0: {composed}"
+        );
+        assert!(
+            !composed.contains("Link: 0"),
+            "must not show Link: 0: {composed}"
+        );
     }
 
     #[test]

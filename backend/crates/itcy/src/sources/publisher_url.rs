@@ -153,8 +153,8 @@ pub fn evaluate_publisher_probe(status: u16, body: &str) -> Result<(), String> {
 }
 
 fn skip_publisher_url_probe(url: &str) -> bool {
-    // X status cites are validated via Twitter API / browse, not raw GET (bot walls).
-    if is_x_status_url(url) {
+    // X status and LinkedIn post cites hit bot/login walls on raw GET; skip HTTP probe.
+    if is_x_status_url(url) || crate::sources::url_hygiene::is_linkedin_post_url(url) {
         return true;
     }
     // Unit-test fixture hosts (never live DNS); keep Link floor tests offline.
@@ -237,7 +237,10 @@ pub async fn filter_reachable_publisher_urls(urls: Vec<String>) -> Vec<String> {
         // Never probe prose tokens / SERP chrome (`https://SUBJECT`, Brave search, …).
         // Unit tests use `http://127.0.0.1` fixtures (same exception as refill).
         let loopback_test = cfg!(test) && is_loopback_probe_url(&u);
-        if !is_x_status_url(&u) && !is_allowed_tweet_cite(&u) && !loopback_test {
+        if !is_x_status_url(&u)
+            && !crate::sources::url_hygiene::is_allowed_draft_cite(&u)
+            && !loopback_test
+        {
             warn!(url = %u, "publisher_url: dropped non-cite before probe");
             continue;
         }
