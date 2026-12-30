@@ -570,25 +570,70 @@ fn attach_cite_instruction(instructions: &str, url: &str) -> String {
 }
 
 fn split_draft_about_subject_instructions(text: &str) -> (String, String) {
+    let (subject, instructions, comma_truncated) =
+        split_draft_about_subject_instructions_checked(text);
+    if comma_truncated {
+        warn!("draft_about `{subject}` truncated at comma; use ` | ` or ` -- `");
+    }
+    (subject, instructions)
+}
+
+fn split_draft_about_subject_instructions_checked(text: &str) -> (String, String, bool) {
     let t = text.trim();
     if let Some((left, right)) = t.split_once(" | ") {
-        return (left.trim().to_string(), right.trim().to_string());
+        return (left.trim().to_string(), right.trim().to_string(), false);
     }
     if let Some((left, right)) = t.split_once(" -- ") {
-        return (left.trim().to_string(), right.trim().to_string());
+        return (left.trim().to_string(), right.trim().to_string(), false);
     }
     if let Some((left, right)) = t.split_once(',') {
         let subject = left.trim().to_string();
         let instructions = right.trim().to_string();
-        if instructions.contains(',') {
-            let truncated =
-                format!("draft_about `{subject}` truncated at comma; use ` | ` or ` -- `");
-            warn!("{truncated}");
-        }
-        (subject, instructions)
+        let comma_truncated = instructions.contains(',');
+        (subject, instructions, comma_truncated)
     } else {
-        (t.to_string(), String::new())
+        (t.to_string(), String::new(), false)
     }
+}
+
+/// Visible Slack warning when `/draft_about` or `/tweet_about` split the subject at a comma
+/// and the remaining instructions still contain commas (suggesting ` | ` or ` -- `).
+#[must_use]
+pub fn comma_split_subject_warning(command: &str, text: &str) -> Option<String> {
+    let cmd = command.trim().trim_start_matches('/').to_ascii_lowercase();
+    if !matches!(cmd.as_str(), "draft_about" | "tweet_about") {
+        return None;
+    }
+    let unwrapped = unwrap_slack_links(text.trim());
+    let (stripped, _) = if has_leftover_slack_url_markup(&unwrapped) {
+        (unwrapped, None)
+    } else {
+        strip_cite_or_bare_https(&unwrapped)
+    };
+    let (subject, _, comma_truncated) = split_draft_about_subject_instructions_checked(&stripped);
+    if !comma_truncated || subject.is_empty() {
+        return None;
+    }
+    Some(format!(
+        ":warning: Subject split at first comma (`{subject}`). Use ` | ` or ` -- ` between subject and instructions if the subject contains a comma."
+    ))
+}
+
+/// Like [`comma_split_subject_warning`] for an inline `/draft_about` or `/tweet_about` message.
+#[must_use]
+pub fn inline_comma_split_subject_warning(channel_text: &str) -> Option<String> {
+    let cleaned = strip_slack_client_footer(channel_text);
+    for line in cleaned.lines() {
+        let t = line.trim();
+        for prefix in ["/draft_about ", "/tweet_about "] {
+            if let Some(idx) = t.to_ascii_lowercase().find(prefix) {
+                let cmd = &prefix[1..prefix.len() - 1];
+                let args = &t[idx + prefix.len()..];
+                return comma_split_subject_warning(cmd, args);
+            }
+        }
+    }
+    None
 }
 
 fn strip_cite_or_bare_https(text: &str) -> (String, Option<String>) {
@@ -2700,5 +2745,48 @@ Amp commentary here.\n\n\
                 url: "https://example.com/post".into(),
             }))
         );
+    }
+
+    #[test]
+    fn comma_split_warning_fires_only_when_subject_cut_with_extra_commas() {
+        let warned = comma_split_subject_warning(
+            "/draft_about",
+            "Arbor, a Rust graph tool, highlight speed, cite https://example.com/arbor",
+        );
+        assert!(
+            warned
+                .as_deref()
+                .is_some_and(|w| w.contains("Arbor") && w.contains(" | ") && w.contains(" -- ")),
+            "expected visible warning: {warned:?}"
+        );
+
+        assert!(
+            comma_split_subject_warning(
+                "/draft_about",
+                "Arbor, a Rust graph tool | highlight speed, mention @foo, cite https://example.com/arbor",
+            )
+            .is_none(),
+            "pipe separator must not warn"
+        );
+        assert!(
+            comma_split_subject_warning(
+                "/tweet_about",
+                "Arbor, a Rust graph tool -- highlight speed, mention @foo, cite https://example.com/arbor",
+            )
+            .is_none(),
+            "double-dash separator must not warn"
+        );
+        assert!(
+            comma_split_subject_warning(
+                "/draft_about",
+                "Arbor Rust tool, highlight speed, cite https://example.com/arbor",
+            )
+            .is_none(),
+            "single instruction clause before cite must not warn"
+        );
+        let inline = inline_comma_split_subject_warning(
+            "/tweet_about Arbor, graph tool, highlight speed, cite https://example.com/arbor",
+        );
+        assert!(inline.is_some(), "inline slash must also warn");
     }
 }
