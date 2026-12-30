@@ -3345,7 +3345,10 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
             out,
             "It ships its own JS engine and WebGL, both written in Rust. 🦀"
         );
-        assert!(missing_rework_replace_outcomes(prior, &out, instr).is_empty());
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out, instr),
+            Vec::<String>::new()
+        );
 
         let single = r#"replace "🦀" to "🦉""#;
         assert!(!rework_replace_is_unparsed(single));
@@ -3355,7 +3358,10 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
             out2,
             "It ships its own JS engine and WebGL, both written in. 🦉"
         );
-        assert!(missing_rework_replace_outcomes(prior, &out2, single).is_empty());
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out2, single),
+            Vec::<String>::new()
+        );
 
         let shortcode = r#"replace "both written in. :crab:" to "both written in Rust. :crab:""#;
         assert!(!rework_replace_is_unparsed(shortcode));
@@ -3381,7 +3387,10 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
             out.contains("#Rust") && out.contains("#AI"),
             "other hashtags kept: {out}"
         );
-        assert!(missing_rework_replace_outcomes(prior, &out, instr).is_empty());
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out, instr),
+            Vec::<String>::new()
+        );
 
         let prior2 = "First sentence. Bad filler sentence.\n\nSecond paragraph.";
         let instr2 = r#"remove the sentence "Bad filler sentence.""#;
