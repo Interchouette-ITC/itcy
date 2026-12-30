@@ -898,7 +898,9 @@ pub fn extract_rework_replaces(instructions: &str) -> Vec<(String, String)> {
         let from = crate::llm::sanitize::expand_emoji_shortcodes(&from);
         let to = crate::llm::sanitize::expand_emoji_shortcodes(&to);
         // An empty replacement (`replace " /" to ""`) deletes `from`.
-        if from.chars().count() >= 2 && from != to {
+        if (from.chars().count() >= 2 || crate::llm::sanitize::text_contains_emoji(&from))
+            && from != to
+        {
             out.push((from, to));
         }
         search_from = start + 7;
@@ -962,7 +964,8 @@ pub fn extract_rework_removes(instructions: &str) -> Vec<String> {
                 let line = rest.lines().next().unwrap_or(rest).trim();
                 let cut = next_rework_keyword_offset(line).unwrap_or(line.len());
                 let raw = line[..cut].trim().trim_end_matches(['.', ',', ';']);
-                (!raw.is_empty()).then(|| raw.to_string())
+                let normalized = normalize_rework_remove_phrase(raw);
+                (!normalized.is_empty()).then_some(normalized)
             };
             if let Some(p) = phrase
                 && p.chars().count() >= 2
@@ -973,6 +976,65 @@ pub fn extract_rework_removes(instructions: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Strip filler around `#hashtag` / `@handle` (`the #AWSpartner hashtag` -> `#AWSpartner`)
+/// or descriptor before a quoted span (`the sentence "Foo."` -> `Foo.`).
+fn normalize_rework_remove_phrase(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let lower = t.to_ascii_lowercase();
+    for prefix in [
+        "the sentence ",
+        "sentence ",
+        "the line ",
+        "line ",
+        "the phrase ",
+        "phrase ",
+        "the word ",
+        "word ",
+        "the text ",
+        "text ",
+    ] {
+        if lower.starts_with(prefix) {
+            let after = t[prefix.len()..].trim_start();
+            if (after.starts_with('"')
+                || after.starts_with('\u{201c}')
+                || after.starts_with('\'')
+                || after.starts_with('\u{2018}'))
+                && let Some((val, _)) = take_directive_span(after)
+            {
+                let inner = strip_wrapping_quotes(val).trim();
+                if !inner.is_empty() {
+                    return inner.to_string();
+                }
+            }
+        }
+    }
+    let mut inner = t;
+    for art in ["the ", "a ", "an ", "this "] {
+        if inner.len() > art.len() && inner[..art.len()].eq_ignore_ascii_case(art) {
+            inner = inner[art.len()..].trim_start();
+            break;
+        }
+    }
+    for suf in [
+        " hashtag", " tag", " handle", " mention", " word", " phrase",
+    ] {
+        if inner.len() > suf.len() && inner[inner.len() - suf.len()..].eq_ignore_ascii_case(suf) {
+            inner = inner[..inner.len() - suf.len()].trim_end();
+            break;
+        }
+    }
+    if (inner.starts_with('#') || inner.starts_with('@'))
+        && !inner.contains(char::is_whitespace)
+        && inner.len() >= 2
+    {
+        return inner.to_string();
+    }
+    t.to_string()
 }
 
 fn next_rework_keyword_offset(s: &str) -> Option<usize> {
@@ -1114,6 +1176,17 @@ pub fn rework_instructions_are_keyword_edits_only(instructions: &str) -> bool {
         "then".into(),
         "please".into(),
         "but".into(),
+        "hashtag".into(),
+        "tag".into(),
+        "sentence".into(),
+        "line".into(),
+        "phrase".into(),
+        "word".into(),
+        "text".into(),
+        "mention".into(),
+        "a".into(),
+        "an".into(),
+        "this".into(),
     ];
     for (from, to) in &replaces {
         known.extend(rework_keyword_tokens(from));
@@ -1172,6 +1245,7 @@ pub fn apply_rework_keyword_edits(body: &str, instructions: &str) -> String {
     for phrase in removes {
         out = remove_rework_phrase(&out, &phrase);
     }
+    out = collapse_blank_lines_after_deletion(&out);
     tidy_after_rework_remove(&out)
 }
 
@@ -1365,6 +1439,9 @@ fn rework_phrase_variants(phrase: &str) -> Vec<String> {
     let ascii = normalize_rework_apostrophes(phrase);
     let curly = ascii.replace('\'', "\u{2019}");
     let mut out = vec![phrase.to_string(), ascii, curly];
+    if phrase.contains('\u{fe0f}') {
+        out.push(phrase.replace('\u{fe0f}', ""));
+    }
     out.sort();
     out.dedup();
     out
@@ -1378,7 +1455,7 @@ fn replace_rework_phrase(body: &str, from: &str, to: &str) -> String {
         }
     }
     let norm_from = normalize_rework_apostrophes(from);
-    if norm_from.chars().count() < 2 {
+    if norm_from.chars().count() < 2 && !crate::llm::sanitize::text_contains_emoji(&norm_from) {
         return body.to_string();
     }
     let norm_body = normalize_rework_apostrophes(body);
@@ -1445,7 +1522,12 @@ fn tidy_after_rework_remove(s: &str) -> String {
         out = out.replace("  ", " ");
         out = out.replace(",,", ",");
     }
-    out.trim().to_string()
+    out.lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Missing `replace` / `remove` outcomes after a rework pass.
@@ -1558,6 +1640,18 @@ fn take_directive_span(s: &str) -> Option<(&str, &str)> {
         let val = &s['\u{201c}'.len_utf8()..'\u{201c}'.len_utf8() + end];
         let rest = &s['\u{201c}'.len_utf8() + end + '\u{201d}'.len_utf8()..];
         return Some((val, rest));
+    }
+    if let Some(rest) = s.strip_prefix('\'')
+        && let Some(end) = rest.find('\'')
+    {
+        return Some((&rest[..end], &rest[end + 1..]));
+    }
+    if s.starts_with('\u{2018}')
+        && let Some(end) = s['\u{2018}'.len_utf8()..].find('\u{2019}')
+    {
+        let open = '\u{2018}'.len_utf8();
+        let close = '\u{2019}'.len_utf8();
+        return Some((&s[open..open + end], &s[open + end + close..]));
     }
     let end = s
         .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']'))
@@ -3261,5 +3355,70 @@ https://byteiota.com/astro-64-satteri-rust-markdown-plugin-tradeoff\n";
             !composed.contains("Link: 0"),
             "must not show Link: 0: {composed}"
         );
+    }
+
+    #[test]
+    fn rework_replace_single_and_embedded_emoji() {
+        let prior = "It ships its own JS engine and WebGL, both written in. 🦀";
+        let instr = r#"replace "both written in. 🦀" to "both written in Rust. 🦀""#;
+        assert!(!rework_replace_is_unparsed(instr));
+        assert!(rework_instructions_are_keyword_edits_only(instr));
+        let out = apply_rework_keyword_edits(prior, instr);
+        assert_eq!(
+            out,
+            "It ships its own JS engine and WebGL, both written in Rust. 🦀"
+        );
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out, instr),
+            Vec::<String>::new()
+        );
+
+        let single = r#"replace "🦀" to "🦉""#;
+        assert!(!rework_replace_is_unparsed(single));
+        assert!(rework_instructions_are_keyword_edits_only(single));
+        let out2 = apply_rework_keyword_edits(prior, single);
+        assert_eq!(
+            out2,
+            "It ships its own JS engine and WebGL, both written in. 🦉"
+        );
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out2, single),
+            Vec::<String>::new()
+        );
+
+        let shortcode = r#"replace "both written in. :crab:" to "both written in Rust. :crab:""#;
+        assert!(!rework_replace_is_unparsed(shortcode));
+        assert!(rework_instructions_are_keyword_edits_only(shortcode));
+        let out3 = apply_rework_keyword_edits(prior, shortcode);
+        assert_eq!(
+            out3,
+            "It ships its own JS engine and WebGL, both written in Rust. 🦀"
+        );
+    }
+
+    #[test]
+    fn rework_remove_hashtag_and_quoted_sentence() {
+        let prior = "Strong release for Rust builders.\n\n#Rust #AWSpartner #AI";
+        let instr = "remove the #AWSpartner hashtag";
+        assert!(rework_instructions_are_keyword_edits_only(instr));
+        let out = apply_rework_keyword_edits(prior, instr);
+        assert!(
+            !out.contains("#AWSpartner"),
+            "hashtag must be removed: {out}"
+        );
+        assert!(
+            out.contains("#Rust") && out.contains("#AI"),
+            "other hashtags kept: {out}"
+        );
+        assert_eq!(
+            missing_rework_replace_outcomes(prior, &out, instr),
+            Vec::<String>::new()
+        );
+
+        let prior2 = "First sentence. Bad filler sentence.\n\nSecond paragraph.";
+        let instr2 = r#"remove the sentence "Bad filler sentence.""#;
+        assert!(rework_instructions_are_keyword_edits_only(instr2));
+        let out2 = apply_rework_keyword_edits(prior2, instr2);
+        assert_eq!(out2, "First sentence.\n\nSecond paragraph.");
     }
 }
